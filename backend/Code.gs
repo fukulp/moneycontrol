@@ -250,34 +250,14 @@ function aplicarOp(op) {
 
   switch (op.action) {
 
-    case 'mov.add': {
-      const tipos = ['ingreso', 'egreso', 'transferencia'];
-      if (tipos.indexOf(d.tipo) < 0) throw new Error('Tipo de movimiento inválido');
-      const monto = num(d.monto);
-      if (!(monto > 0)) throw new Error('El monto tiene que ser mayor a cero');
-      const cuenta = buscar('Cuentas', d.cuenta);
-      if (!cuenta) throw new Error('Cuenta inexistente');
-      let destino = null;
-      if (d.tipo === 'transferencia') {
-        destino = buscar('Cuentas', d.cuenta_destino);
-        if (!destino) throw new Error('Cuenta destino inexistente');
-        if (destino.id === cuenta.id) throw new Error('Origen y destino son la misma cuenta');
-      }
-      appendRow('Movimientos', {
-        id: op.id,
-        fecha: validarFecha(d.fecha) || hoyStr(),
-        tipo: d.tipo,
-        monto: monto,
-        moneda: cuenta.moneda,               // la moneda la define la cuenta
-        cuenta: cuenta.id,
-        cuenta_destino: destino ? destino.id : '',
-        monto_destino: num(d.monto_destino) || '',
-        categoria: d.tipo === 'transferencia' ? '' : (d.categoria || ''),
-        ambito: d.ambito === 'NEGOCIO' ? 'NEGOCIO' : 'PERSONAL',
-        deuda: d.tipo === 'egreso' ? (d.deuda || '') : '',
-        nota: String(d.nota || '').slice(0, 300),
-        creado: creado
-      });
+    case 'mov.add':
+      appendRow('Movimientos', Object.assign({ id: op.id }, armarMovimiento(d), { creado: creado }));
+      return;
+
+    case 'mov.edit': {
+      // Se conserva la fecha de carga original: ordena los pagos de deudas
+      if (!buscar('Movimientos', d.id)) throw new Error('El movimiento ya no existe');
+      actualizarFila('Movimientos', d.id, armarMovimiento(d));
       return;
     }
 
@@ -352,6 +332,35 @@ function aplicarOp(op) {
     default:
       throw new Error('Acción desconocida: ' + op.action);
   }
+}
+
+/** Valida los datos de un movimiento y devuelve la fila (sin id ni fecha de carga). */
+function armarMovimiento(d) {
+  const tipos = ['ingreso', 'egreso', 'transferencia'];
+  if (tipos.indexOf(d.tipo) < 0) throw new Error('Tipo de movimiento inválido');
+  const monto = num(d.monto);
+  if (!(monto > 0)) throw new Error('El monto tiene que ser mayor a cero');
+  const cuenta = buscar('Cuentas', d.cuenta);
+  if (!cuenta) throw new Error('Cuenta inexistente');
+  let destino = null;
+  if (d.tipo === 'transferencia') {
+    destino = buscar('Cuentas', d.cuenta_destino);
+    if (!destino) throw new Error('Cuenta destino inexistente');
+    if (destino.id === cuenta.id) throw new Error('Origen y destino son la misma cuenta');
+  }
+  return {
+    fecha: validarFecha(d.fecha) || hoyStr(),
+    tipo: d.tipo,
+    monto: monto,
+    moneda: cuenta.moneda,               // la moneda la define la cuenta
+    cuenta: cuenta.id,
+    cuenta_destino: destino ? destino.id : '',
+    monto_destino: num(d.monto_destino) || '',
+    categoria: d.tipo === 'transferencia' ? '' : (d.categoria || ''),
+    ambito: d.ambito === 'NEGOCIO' ? 'NEGOCIO' : 'PERSONAL',
+    deuda: d.tipo === 'egreso' ? (d.deuda || '') : '',
+    nota: String(d.nota || '').slice(0, 300)
+  };
 }
 
 /** Inserta (si no hay id) o actualiza (si hay id) un registro. */

@@ -246,7 +246,7 @@ let V = null;
 
 // Estado de cada pantalla
 const F = { tipo: 'egreso', monto: '', categoria: '', cuenta: last.cuenta || '', cuenta_destino: '',
-            monto_destino: '', ambito: 'PERSONAL', deuda: '', fecha: hoyLocal(), nota: '', todas: false };
+            monto_destino: '', ambito: 'PERSONAL', deuda: '', fecha: hoyLocal(), nota: '', todas: false, editId: '' };
 const FM = { tipo: 'todos', cuenta: '' };                     // filtro de movimientos
 const INF = { tipo: 'egreso', mes: '', modo: 'tendencia' };   // informes
 
@@ -449,9 +449,14 @@ function aplicarLocal(v, op) {
     case 'mov.add': {
       const c = buscar(v.cuentas, d.cuenta); if (!c) return;
       v.movimientos.unshift(Object.assign({}, d, { id: op.id, moneda: c.moneda, _pend: true }));
-      c.saldo += d.tipo === 'ingreso' ? d.monto : -d.monto;
-      if (d.tipo === 'transferencia') { const dc = buscar(v.cuentas, d.cuenta_destino); if (dc) dc.saldo += d.monto_destino || d.monto; }
-      if (d.deuda) { const de = buscar(v.deudas, d.deuda); if (de) { de.saldo = aplicarPago(de.saldo, d.monto_destino || d.monto, de); de._pend = true; } }
+      efectoMov(v, d, 1);
+      break;
+    }
+    case 'mov.edit': {
+      const i = v.movimientos.findIndex(m => m.id === d.id);
+      const c = buscar(v.cuentas, d.cuenta); if (!c) return;
+      if (i >= 0) { efectoMov(v, v.movimientos[i], -1); v.movimientos[i] = Object.assign({}, d, { moneda: c.moneda, _pend: true }); }
+      efectoMov(v, d, 1);
       break;
     }
     case 'mov.del': v.movimientos = v.movimientos.filter(m => m.id !== d.id); break;
@@ -481,6 +486,20 @@ function aplicarLocal(v, op) {
     case 'config.set': Object.assign(v.config, d); break;
   }
 }
+/** Suma (signo 1) o revierte (signo −1) el efecto de un movimiento en cuentas y deudas. */
+function efectoMov(v, m, signo) {
+  const c = v.cuentas.find(x => x.id === m.cuenta);
+  if (c) c.saldo += signo * (m.tipo === 'ingreso' ? m.monto : -m.monto);
+  if (m.tipo === 'transferencia') { const dc = v.cuentas.find(x => x.id === m.cuenta_destino); if (dc) dc.saldo += signo * (m.monto_destino || m.monto); }
+  if (m.deuda && m.tipo === 'egreso') {
+    const de = v.deudas.find(x => x.id === m.deuda); if (!de) return;
+    const pago = m.monto_destino || m.monto;
+    if (signo > 0) de.saldo = aplicarPago(de.saldo, pago, de);
+    else if (!conTasa(de)) de.saldo += pago;   // en préstamos con tasa el servidor recalcula
+    de._pend = true;
+  }
+}
+
 function encolar(action, data) {
   queue.push({ id: uid(), action, data, ts: Date.now() });
   save(LS.queue, queue);
@@ -734,7 +753,8 @@ function verMov(id) {
       <div class="muted" style="font-weight:700">${{ egreso: 'Gasto', ingreso: 'Ingreso', transferencia: 'Transferencia' }[m.tipo]}</div>
       <div class="num" style="font-size:2.2rem;font-weight:800;letter-spacing:-.03em">${m.tipo === 'ingreso' ? '+' : m.tipo === 'egreso' ? '−' : ''}${fmt(m.monto, m.moneda)}</div></div>
     <div class="grupo">${filas.map(f => `<div class="fila" style="min-height:50px"><span class="txt muted" style="font-weight:600">${f[0]}</span><span class="der" style="font-weight:700;max-width:65%;white-space:normal">${esc(f[1])}</span></div>`).join('')}</div>
-    <div class="acciones"><button type="button" class="borrar" data-act="borrarMov" data-id="${esc(id)}">Borrar movimiento</button></div>`);
+    <div class="acciones"><button type="button" class="borrar" data-act="borrarMov" data-id="${esc(id)}">Borrar</button>
+      <button type="button" class="pri" data-act="editarMov" data-id="${esc(id)}">Editar</button></div>`);
 }
 
 /* =====================================================================
@@ -1136,7 +1156,7 @@ function catForm(id, tipo) {
  * ===================================================================== */
 function abrirCarga() {
   if (!V.cuentas.length) { conexionForm(); return; }
-  if (F.fecha !== hoyLocal() && !F.nota && !F.monto) F.fecha = hoyLocal();
+  if (!F.editId && F.fecha !== hoyLocal() && !F.nota && !F.monto) F.fecha = hoyLocal();
   renderCarga();
   const d = $('#carga');
   if (!d.open) d.showModal();
@@ -1152,7 +1172,7 @@ function renderCarga() {
   const cta = cuenta(F.cuenta);
   const nombres = { egreso: ['Gasto', COL.rojo], ingreso: ['Ingreso', COL.verde], transferencia: ['Transferencia', COL.azul] };
 
-  let h = `<div class="agarre"></div>${cabHoja('Nuevo movimiento', 'cerrarCarga')}
+  let h = `<div class="agarre"></div>${cabHoja(F.editId ? 'Editar movimiento' : 'Nuevo movimiento', 'cerrarCarga')}
     <div class="seg">${Object.keys(nombres).map(t =>
       `<button data-act="tipo" data-t="${t}" class="${F.tipo === t ? 'on' : ''}"><i style="background:${nombres[t][1]}"></i>${nombres[t][0]}</button>`).join('')}</div>
     <div class="monto-in"><span class="mon">${cta.moneda === 'USD' ? 'US$' : '$'}</span>
@@ -1205,7 +1225,7 @@ function renderCarga() {
       <div class="campo" style="margin-top:10px"><label for="f-fecha">Fecha</label><input id="f-fecha" data-f="fecha" type="date" value="${esc(F.fecha)}"></div>
       <div class="campo"><label for="f-nota">Nota</label><input id="f-nota" data-f="nota" autocomplete="off" placeholder="Opcional" value="${esc(F.nota)}"></div>
     </details>
-    <div style="margin-top:18px"><button class="boton-ancho" data-act="guardarMov">Guardar</button></div>`;
+    <div style="margin-top:18px"><button class="boton-ancho" data-act="guardarMov">${F.editId ? 'Guardar cambios' : 'Guardar'}</button></div>`;
   $('#carga-in').innerHTML = h;
   prevMonto();
 }
@@ -1245,11 +1265,36 @@ function guardarMov() {
       if (de.moneda !== c.moneda) { d.monto_destino = conv(de.moneda); if (!d.monto_destino) return toast('Completá cuánto se descuenta o cargá el tipo de cambio', true); }
     }
   }
-  last.cuenta = F.cuenta; save(LS.last, last);
-  Object.assign(F, { monto: '', categoria: '', deuda: '', monto_destino: '', nota: '', fecha: hoyLocal(), todas: false, ambito: 'PERSONAL' });
+  const editId = F.editId;
+  if (!editId) { last.cuenta = F.cuenta; save(LS.last, last); }
+  limpiarCarga();
   cerrarCarga();
-  encolar('mov.add', d);
-  toast(navigator.onLine ? 'Movimiento guardado' : 'Guardado en el teléfono');
+  if (editId) {
+    // Si todavía no se había enviado, se corrige la carga pendiente en el teléfono
+    const op = queue.find(o => o.id === editId && o.action === 'mov.add');
+    if (op) { op.data = d; save(LS.queue, queue); render(); }
+    else encolar('mov.edit', Object.assign({ id: editId }, d));
+    toast('Cambios guardados');
+  } else {
+    encolar('mov.add', d);
+    toast(navigator.onLine ? 'Movimiento guardado' : 'Guardado en el teléfono');
+  }
+}
+
+function limpiarCarga() {
+  Object.assign(F, { monto: '', categoria: '', deuda: '', monto_destino: '', nota: '', fecha: hoyLocal(), todas: false, ambito: 'PERSONAL', editId: '' });
+}
+
+function editarMov(id) {
+  const m = V.movimientos.find(x => x.id === id); if (!m) return;
+  Object.assign(F, {
+    editId: id, tipo: m.tipo, monto: fmtNum(m.monto), categoria: m.categoria || '', cuenta: m.cuenta,
+    cuenta_destino: m.cuenta_destino || '', monto_destino: m.monto_destino ? fmtNum(m.monto_destino) : '',
+    ambito: m.ambito === 'NEGOCIO' ? 'NEGOCIO' : 'PERSONAL', deuda: m.deuda || '', fecha: m.fecha, nota: m.nota || '',
+    todas: false
+  });
+  cerrarModal();
+  abrirCarga();
 }
 
 /* =====================================================================
@@ -1322,7 +1367,8 @@ function confirmar(texto, botonSi, alConfirmar) {
 const acciones = {
   ir: d => { vista = d.v; render(); window.scrollTo(0, 0); },
   sync: () => sync(),
-  nuevo: () => abrirCarga(),
+  nuevo: () => { if (F.editId) limpiarCarga(); abrirCarga(); },
+  editarMov: d => editarMov(d.id),
   cerrarCarga: () => cerrarCarga(),
   tipo: d => { F.tipo = d.t; F.categoria = ''; F.deuda = ''; F.monto_destino = ''; F.todas = false; renderCarga(); },
   cat: d => elegirCategoria(d.id),
@@ -1391,7 +1437,7 @@ document.addEventListener('input', e => {
 document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && e.target.id === 'f-monto') { e.preventDefault(); guardarMov(); }
 });
-$('#carga').addEventListener('close', () => { F.todas = false; });
+$('#carga').addEventListener('close', () => { F.todas = false; if (F.editId) limpiarCarga(); });
 
 window.addEventListener('online', sync);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') sync(); });
