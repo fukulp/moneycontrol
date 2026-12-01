@@ -555,10 +555,14 @@ function bootstrap() {
     }
     sumarGasto(clave, amb, m.categoria || '_sin', v);
   });
-  // Cuotas que venías pagando de antes: gasto en el mes de cada cierre
+  // Cuotas que venías pagando de antes: gasto en el mes en que vence cada resumen (cuando se paga)
   deudas.filter(d => d.tipo === 'tarjeta').forEach(d => {
     planesTarjeta(d, [], planesPrevios, feriados, catNom).forEach(pl => {
-      for (let k = 0; k < pl.n; k++) sumarGasto(mesMas(pl.mesPrimero, k), 'PERSONAL', pl.categoria || 'cat_otros_eg', aArs(pl.cuota, d.moneda));
+      for (let k = 0; k < pl.n; k++) {
+        const ym = mesMas(pl.mesPrimero, k);
+        const mesPago = (vencimientoDeCierre(d, ym, feriados) || '').slice(0, 7) || mesMas(ym, 1);
+        sumarGasto(mesPago, 'PERSONAL', pl.categoria || 'cat_otros_eg', aArs(pl.cuota, d.moneda));
+      }
     });
   });
   // Intereses y cargos informados en las deudas: gasto
@@ -791,6 +795,7 @@ function resumenTarjeta(d, planes, hoy, feriados) {
     if (pendientes > 0 && pl.n > 1 || (pl.origen === 'previa' && pendientes > 0)) {
       activos.push({ id: pl.id, origen: pl.origen, descripcion: pl.descripcion, categoria: pl.categoria, fecha: pl.fecha,
                      cuota: redondear(pl.cuota), n: pl.n, pagadas: pl.n - pendientes, ultimoMes: ultimo, total: redondear(pl.total),
+                     ultimoVence: vencimientoDeCierre(d, ultimo, feriados),
                      mesPrimero: pl.mesPrimero });
     }
   });

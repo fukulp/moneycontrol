@@ -924,7 +924,7 @@ function bloquePlanes(d) {
         const act = pl.origen === 'previa' ? `data-act="planForm" data-deuda="${esc(d.id)}" data-id="${esc(pl.id)}"` : `data-act="verPlan" data-id="${esc(pl.id)}"`;
         return `<button class="fila" ${act} style="min-height:56px">${tile(i, col, 'chico', 17)}
           <span class="txt"><div class="t">${esc(pl.descripcion)}</div>
-          <div class="s"><span class="mini-barra" style="--c:${col};width:70px"><b style="width:${pct}%"></b></span>${pl.pagadas} de ${pl.n}, termina ${fmtMesAnio(pl.ultimoMes + '-01')}</div></span>
+          <div class="s"><span class="mini-barra" style="--c:${col};width:70px"><b style="width:${pct}%"></b></span>${pl.pagadas} de ${pl.n}, última ${fmtMesAnio((pl.ultimoVence || pl.ultimoMes + '-01').slice(0, 7) + '-01')}</div></span>
           <span class="der"><div class="v num">${fmtC(pl.cuota, d.moneda)}</div><div class="muted" style="font-size:.74rem">por mes</div></span></button>`;
       }).join('')}</div>`;
   }
@@ -946,15 +946,23 @@ function planForm(deudaId, planId) {
   const d = deuda(deudaId), T = d.tarjeta || { periodos: [], planes: [] };
   const pl = planId ? T.planes.find(x => x.id === planId) : null;
   const restantes = pl ? pl.n - pl.pagadas : '';
+  // Resúmenes posibles para la primera cuota pendiente: se muestran por mes de vencimiento (cuándo se paga)
+  const per = T.periodos || [];
+  const opcionesMes = per.map(p => [p.mes, p.vence
+    ? `Vence ${fmtFecha(p.vence)} ${fecha(p.vence).getFullYear()} (cierra ${fmtFecha(p.cierre)})`
+    : `Cierra ${fmtFecha(p.cierre)} ${fecha(p.cierre).getFullYear()}`]);
+  const mesInicial = pl ? (pl.pagadas > 0 ? (per[0] || {}).mes : pl.mesPrimero) : (per[0] || {}).mes;
+  if (mesInicial && !opcionesMes.some(o => o[0] === mesInicial)) opcionesMes.unshift([mesInicial, fmtMesAnio(mesInicial + '-01', true)]);
   abrirForm({
     titulo: pl ? 'Editar cuotas' : 'Cuotas que ya venías pagando', subtitulo: d.acreedor,
-    valores: pl ? { descripcion: pl.descripcion, monto_cuota: pl.cuota, restantes, categoria: pl.categoria || '' }
-                : { categoria: 'cat_otros_eg' },
+    valores: pl ? { descripcion: pl.descripcion, monto_cuota: pl.cuota, restantes, categoria: pl.categoria || '', primera: mesInicial }
+                : { categoria: 'cat_otros_eg', primera: mesInicial },
     campos: [
       { k: 'descripcion', label: 'Qué compraste', tipo: 'text', placeholder: 'ej: Celular' },
       { k: 'monto_cuota', label: 'Monto de cada cuota', tipo: 'money' },
-      { k: 'restantes', label: 'Cuotas que faltan (sin contar las ya facturadas)', tipo: 'number',
-        ayuda: T.periodos[0] ? `Se cuentan desde el resumen que cierra el ${fmtFecha(T.periodos[0].cierre)}.` : '' },
+      { k: 'restantes', label: 'Cuotas que faltan pagar', tipo: 'number' },
+      { k: 'primera', label: '¿En qué resumen viene la próxima cuota?', tipo: 'select', opts: opcionesMes,
+        ayuda: 'Elegí el resumen en el que vas a pagar la primera de las cuotas que faltan. Si la compra todavía no apareció en ningún resumen, suele ser el siguiente.' },
       { k: 'categoria', label: 'Categoría', tipo: 'select', opts: V.categorias.filter(c => c.tipo === 'egreso' && c.activa).map(c => [c.id, catNombre(c.id, true)]) }
     ],
     boton: pl ? 'Guardar cambios' : 'Agregar',
@@ -964,7 +972,7 @@ function planForm(deudaId, planId) {
       if (!(cuota > 0)) return 'Revisá el monto de la cuota';
       if (!(n > 0)) return 'Revisá cuántas cuotas faltan';
       const data = { deuda: d.id, descripcion: v.descripcion.trim(), monto_cuota: cuota, cuotas_totales: n, categoria: v.categoria,
-                     fecha_primera: T.periodos[0] ? T.periodos[0].mes : hoyLocal().slice(0, 7) };
+                     fecha_primera: v.primera || (per[0] ? per[0].mes : hoyLocal().slice(0, 7)) };
       if (pl) data.id = pl.id;
       encolar('plan.save', data);
     }
