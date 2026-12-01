@@ -1,0 +1,696 @@
+/**
+ * ============================================================
+ *  MONEY MANAGER — Backend (Google Apps Script + Google Sheets)
+ * ============================================================
+ *
+ *  Este script convierte un Google Sheet en la base de datos y la API
+ *  de la app. La pantalla (index.html) vive aparte, para poder
+ *  funcionar sin conexión, y se comunica con esta API vía doPost.
+ *
+ *  PRIMEROS PASOS
+ *   1. Ejecutá setup() una vez: crea las hojas, los datos iniciales,
+ *      el token de acceso y el disparador mensual.
+ *   2. Ejecutá mostrarToken() y copiá el token del registro.
+ *   3. Implementar → Nueva implementación → Aplicación web
+ *      (Ejecutar como: Yo · Quién tiene acceso: Cualquier usuario).
+ *
+ *  REGLAS DE VENCIMIENTO / CIERRE (columnas "vencimiento" y "cierre")
+ *   "10"      → día 10 de cada mes
+ *   "2-habil" → 2º día hábil del mes (sin sábados, domingos ni feriados)
+ *   "3-jue"   → 3er jueves del mes (lun, mar, mie, jue, vie, sab, dom)
+ * ============================================================
+ */
+
+const TZ = 'America/Argentina/Buenos_Aires';
+
+// Estructura de cada hoja: nombre → columnas
+const HOJAS = {
+  Config:         ['clave', 'valor'],
+  Cuentas:        ['id', 'nombre', 'tipo', 'moneda', 'saldo_inicial', 'ambito', 'colchon', 'activa', 'creado'],
+  Categorias:     ['id', 'nombre', 'padre', 'tipo', 'ambito', 'presupuesto', 'activa'],
+  Movimientos:    ['id', 'fecha', 'tipo', 'monto', 'moneda', 'cuenta', 'cuenta_destino', 'monto_destino',
+                   'categoria', 'ambito', 'deuda', 'nota', 'creado'],
+  Deudas:         ['id', 'tipo', 'acreedor', 'moneda', 'saldo_inicial', 'fecha_alta', 'cuota', 'cuotas_restantes',
+                   'vencimiento', 'cierre', 'tasa', 'pago_minimo', 'estado', 'notas', 'creado'],
+  DeudaEventos:   ['id', 'deuda', 'fecha', 'tipo', 'monto', 'nota', 'creado'],
+  TarjetaCuotas:  ['id', 'deuda', 'descripcion', 'monto_cuota', 'cuotas_totales', 'cuota_actual', 'fecha_primera'],
+  HistorialDeuda: ['mes', 'deuda_total_ars', 'deuda_total_usd', 'tipo_cambio', 'creado'],
+  Log:            ['op_id', 'accion', 'creado']   // operaciones ya procesadas (evita duplicados)
+};
+
+// Columnas que guardan fechas como texto "aaaa-mm-dd"
+const COLS_FECHA = ['fecha', 'fecha_alta', 'fecha_primera'];
+
+// Feriados nacionales de fecha fija (MM-DD). Los movibles se agregan en Config → feriados.
+const FERIADOS_FIJOS = ['01-01', '03-24', '04-02', '05-01', '05-25', '06-20', '07-09', '12-08', '12-25'];
+
+const CONFIG_INICIAL = {
+  tipo_cambio: '',
+  tipo_cambio_fecha: '',
+  meta_colchon: 10000000,
+  monto_mensual_deudas: 700000,
+  feriados: ''            // ej: 2027-02-08,2027-02-09 (carnaval)
+};
+
+const CUENTAS_INICIALES = [
+  // id, nombre, tipo, moneda
+  ['cta_efectivo', 'Efectivo', 'efectivo', 'ARS'],
+  ['cta_mp', 'Mercado Pago', 'billetera', 'ARS'],
+  ['cta_bna', 'Banco Nación', 'banco', 'ARS'],
+  ['cta_bapro', 'Banco Provincia', 'banco', 'ARS']
+];
+
+const CATEGORIAS_INICIALES = [
+  // id, nombre, padre, tipo, ámbito sugerido
+  ['cat_comida', 'Comida', '', 'egreso', ''],
+  ['cat_super', 'Supermercado', 'cat_comida', 'egreso', ''],
+  ['cat_delivery', 'Delivery y salidas', 'cat_comida', 'egreso', ''],
+  ['cat_servicios', 'Servicios', '', 'egreso', ''],
+  ['cat_luz', 'Luz', 'cat_servicios', 'egreso', ''],
+  ['cat_gas', 'Gas', 'cat_servicios', 'egreso', ''],
+  ['cat_agua', 'Agua', 'cat_servicios', 'egreso', ''],
+  ['cat_internet', 'Internet y celular', 'cat_servicios', 'egreso', ''],
+  ['cat_alquiler', 'Alquiler', '', 'egreso', 'PERSONAL'],
+  ['cat_transporte', 'Transporte', '', 'egreso', ''],
+  ['cat_combustible', 'Combustible', 'cat_transporte', 'egreso', ''],
+  ['cat_transp_pub', 'Transporte público', 'cat_transporte', 'egreso', ''],
+  ['cat_salud', 'Salud', '', 'egreso', 'PERSONAL'],
+  ['cat_ocio', 'Ocio', '', 'egreso', 'PERSONAL'],
+  ['cat_hogar', 'Hogar', '', 'egreso', 'PERSONAL'],
+  ['cat_ropa', 'Ropa', '', 'egreso', 'PERSONAL'],
+  ['cat_impuestos', 'Impuestos', '', 'egreso', ''],
+  ['cat_deudas', 'Pago de deudas', '', 'egreso', 'PERSONAL'],   // id fijo: la app lo usa para pagos
+  ['cat_neg_insumos', 'Negocio-Insumos', '', 'egreso', 'NEGOCIO'],
+  ['cat_neg_servicios', 'Negocio-Servicios', '', 'egreso', 'NEGOCIO'],
+  ['cat_neg_envios', 'Negocio-Envíos', '', 'egreso', 'NEGOCIO'],
+  ['cat_otros_eg', 'Otros gastos', '', 'egreso', ''],
+  ['cat_sueldo', 'Sueldo', '', 'ingreso', 'PERSONAL'],
+  ['cat_neg_ventas', 'Negocio-Ventas', '', 'ingreso', 'NEGOCIO'],
+  ['cat_otros_in', 'Otros ingresos', '', 'ingreso', '']
+];
+
+const CATS_RAPIDAS_DEFAULT = ['cat_super', 'cat_delivery', 'cat_transporte', 'cat_servicios',
+                              'cat_neg_insumos', 'cat_deudas', 'cat_sueldo', 'cat_neg_ventas'];
+
+/* ============================================================
+ *  SETUP
+ * ============================================================ */
+
+/** Crea todo lo necesario. Se puede ejecutar más de una vez: no borra datos. */
+function setup() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+
+  Object.keys(HOJAS).forEach(nombre => {
+    let sh = ss.getSheetByName(nombre);
+    if (!sh) sh = ss.insertSheet(nombre);
+    if (sh.getLastRow() === 0) {
+      const cols = HOJAS[nombre];
+      sh.getRange(1, 1, 1, cols.length).setValues([cols]).setFontWeight('bold');
+      sh.setFrozenRows(1);
+      // Columnas de fecha como texto, para evitar problemas de zona horaria
+      cols.forEach((c, i) => {
+        if (COLS_FECHA.indexOf(c) >= 0 || c === 'mes') sh.getRange(2, i + 1, 999, 1).setNumberFormat('@');
+      });
+    }
+  });
+
+  // Config inicial
+  const cfg = leerConfig();
+  Object.keys(CONFIG_INICIAL).forEach(k => {
+    if (!(k in cfg)) appendRow('Config', { clave: k, valor: CONFIG_INICIAL[k] });
+  });
+
+  // Cuentas y categorías iniciales (solo si las hojas están vacías)
+  if (readTable('Cuentas').length === 0) {
+    CUENTAS_INICIALES.forEach(c => appendRow('Cuentas', {
+      id: c[0], nombre: c[1], tipo: c[2], moneda: c[3], saldo_inicial: 0,
+      ambito: '', colchon: false, activa: true, creado: new Date()
+    }));
+  }
+  if (readTable('Categorias').length === 0) {
+    CATEGORIAS_INICIALES.forEach(c => appendRow('Categorias', {
+      id: c[0], nombre: c[1], padre: c[2], tipo: c[3], ambito: c[4], presupuesto: '', activa: true
+    }));
+  }
+
+  // Borrar la Hoja 1 vacía que trae todo Sheet nuevo
+  const h1 = ss.getSheetByName('Hoja 1') || ss.getSheetByName('Sheet1');
+  if (h1 && h1.getLastRow() === 0 && ss.getSheets().length > 1) ss.deleteSheet(h1);
+
+  // Token de acceso
+  const props = PropertiesService.getScriptProperties();
+  if (!props.getProperty('TOKEN')) props.setProperty('TOKEN', Utilities.getUuid().replace(/-/g, ''));
+
+  // Disparador: foto mensual de la deuda (día 1, 6 AM)
+  ScriptApp.getProjectTriggers()
+    .filter(t => t.getHandlerFunction() === 'snapshotMensual')
+    .forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('snapshotMensual').timeBased().onMonthDay(1).atHour(6).create();
+
+  Logger.log('Setup listo. Tu token es: ' + props.getProperty('TOKEN'));
+}
+
+/** Muestra el token en el registro de ejecución. */
+function mostrarToken() {
+  Logger.log('Token: ' + PropertiesService.getScriptProperties().getProperty('TOKEN'));
+}
+
+/** Genera un token nuevo (el anterior deja de funcionar). */
+function regenerarToken() {
+  PropertiesService.getScriptProperties().setProperty('TOKEN', Utilities.getUuid().replace(/-/g, ''));
+  mostrarToken();
+}
+
+/** Guarda la deuda total del momento. Lo ejecuta el disparador del día 1. */
+function snapshotMensual() {
+  const b = bootstrap();
+  const mes = hoyStr().slice(0, 7);
+  const ya = readTable('HistorialDeuda').some(r => String(r.mes) === mes);
+  if (ya) return;
+  appendRow('HistorialDeuda', {
+    mes: mes,
+    deuda_total_ars: b.dashboard.deudaTotal,
+    deuda_total_usd: b.dashboard.tipoCambio ? b.dashboard.deudaTotal / b.dashboard.tipoCambio : '',
+    tipo_cambio: b.dashboard.tipoCambio || '',
+    creado: new Date()
+  });
+}
+
+/* ============================================================
+ *  API
+ * ============================================================ */
+
+function doGet() {
+  return json({ ok: true, app: 'Money Manager API', mensaje: 'La API funciona. Usá la app para conectarte.' });
+}
+
+/**
+ * Recibe: { token, ops: [{ id, action, data, ts }] }
+ * Aplica cada operación una sola vez (las ya procesadas se ignoran)
+ * y devuelve todos los datos actualizados.
+ */
+function doPost(e) {
+  let req;
+  try {
+    req = JSON.parse(e.postData.contents);
+  } catch (err) {
+    return json({ ok: false, error: 'Pedido inválido' });
+  }
+  const token = PropertiesService.getScriptProperties().getProperty('TOKEN');
+  if (!token || req.token !== token) return json({ ok: false, error: 'Token inválido' });
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(25000);
+  try {
+    const hechos = [];
+    const errores = [];
+    const procesados = new Set(readTable('Log').map(r => String(r.op_id)));
+
+    (req.ops || []).forEach(op => {
+      if (!op || !op.id) return;
+      if (procesados.has(String(op.id))) { hechos.push(op.id); return; }
+      try {
+        aplicarOp(op);
+        appendRow('Log', { op_id: op.id, accion: op.action, creado: new Date() });
+        hechos.push(op.id);
+      } catch (err) {
+        errores.push({ id: op.id, error: String(err && err.message || err) });
+      }
+    });
+
+    return json({ ok: true, hechos: hechos, errores: errores, data: bootstrap() });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function json(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+/* ============================================================
+ *  OPERACIONES
+ * ============================================================ */
+
+function aplicarOp(op) {
+  const d = op.data || {};
+  const creado = op.ts ? new Date(op.ts) : new Date();
+
+  switch (op.action) {
+
+    case 'mov.add': {
+      const tipos = ['ingreso', 'egreso', 'transferencia'];
+      if (tipos.indexOf(d.tipo) < 0) throw new Error('Tipo de movimiento inválido');
+      const monto = num(d.monto);
+      if (!(monto > 0)) throw new Error('El monto tiene que ser mayor a cero');
+      const cuenta = buscar('Cuentas', d.cuenta);
+      if (!cuenta) throw new Error('Cuenta inexistente');
+      let destino = null;
+      if (d.tipo === 'transferencia') {
+        destino = buscar('Cuentas', d.cuenta_destino);
+        if (!destino) throw new Error('Cuenta destino inexistente');
+        if (destino.id === cuenta.id) throw new Error('Origen y destino son la misma cuenta');
+      }
+      appendRow('Movimientos', {
+        id: op.id,
+        fecha: validarFecha(d.fecha) || hoyStr(),
+        tipo: d.tipo,
+        monto: monto,
+        moneda: cuenta.moneda,               // la moneda la define la cuenta
+        cuenta: cuenta.id,
+        cuenta_destino: destino ? destino.id : '',
+        monto_destino: num(d.monto_destino) || '',
+        categoria: d.tipo === 'transferencia' ? '' : (d.categoria || ''),
+        ambito: d.ambito === 'NEGOCIO' ? 'NEGOCIO' : 'PERSONAL',
+        deuda: d.tipo === 'egreso' ? (d.deuda || '') : '',
+        nota: String(d.nota || '').slice(0, 300),
+        creado: creado
+      });
+      return;
+    }
+
+    case 'mov.del':
+      borrarFila('Movimientos', d.id);
+      return;
+
+    case 'cuenta.save':
+      guardar('Cuentas', d, op.id, {
+        nombre: req(d.nombre, 'Falta el nombre'),
+        tipo: d.tipo || 'efectivo',
+        moneda: d.moneda === 'USD' ? 'USD' : 'ARS',
+        saldo_inicial: num(d.saldo_inicial),
+        ambito: d.ambito || '',
+        colchon: !!d.colchon,
+        activa: d.activa !== false
+      }, { creado: creado });
+      return;
+
+    case 'cat.save':
+      guardar('Categorias', d, op.id, {
+        nombre: req(d.nombre, 'Falta el nombre'),
+        padre: d.padre || '',
+        tipo: d.tipo === 'ingreso' ? 'ingreso' : 'egreso',
+        ambito: d.ambito || '',
+        presupuesto: num(d.presupuesto) || '',
+        activa: d.activa !== false
+      }, {});
+      return;
+
+    case 'deuda.save':
+      guardar('Deudas', d, op.id, {
+        tipo: ['tarjeta', 'prestamo', 'personal'].indexOf(d.tipo) >= 0 ? d.tipo : 'personal',
+        acreedor: req(d.acreedor, 'Falta el acreedor'),
+        moneda: d.moneda === 'USD' ? 'USD' : 'ARS',
+        saldo_inicial: num(d.saldo_inicial),
+        cuota: num(d.cuota) || '',
+        cuotas_restantes: num(d.cuotas_restantes) || '',
+        vencimiento: String(d.vencimiento || '').trim(),
+        cierre: String(d.cierre || '').trim(),
+        tasa: num(d.tasa) || '',
+        pago_minimo: num(d.pago_minimo) || '',
+        estado: d.estado === 'cancelada' ? 'cancelada' : 'activa',
+        notas: String(d.notas || '')
+      }, { fecha_alta: hoyStr(), creado: creado });
+      return;
+
+    case 'deuda.evento': {
+      const deuda = buscar('Deudas', d.deuda);
+      if (!deuda) throw new Error('Deuda inexistente');
+      const tipos = ['resumen', 'interes', 'consumo', 'ajuste'];
+      if (tipos.indexOf(d.tipo) < 0) throw new Error('Tipo de evento inválido');
+      const monto = num(d.monto);
+      if (d.tipo !== 'ajuste' && !(monto >= 0)) throw new Error('Monto inválido');
+      appendRow('DeudaEventos', {
+        id: op.id, deuda: deuda.id, fecha: validarFecha(d.fecha) || hoyStr(),
+        tipo: d.tipo, monto: monto, nota: String(d.nota || ''), creado: creado
+      });
+      // Un resumen nuevo de tarjeta también actualiza el pago mínimo
+      if (d.tipo === 'resumen' && d.pago_minimo !== undefined && d.pago_minimo !== '') {
+        actualizarFila('Deudas', deuda.id, { pago_minimo: num(d.pago_minimo) });
+      }
+      return;
+    }
+
+    case 'config.set':
+      Object.keys(d).forEach(k => setConfig(k, d[k]));
+      return;
+
+    default:
+      throw new Error('Acción desconocida: ' + op.action);
+  }
+}
+
+/** Inserta (si no hay id) o actualiza (si hay id) un registro. */
+function guardar(hoja, d, nuevoId, campos, soloAlCrear) {
+  if (d.id && buscar(hoja, d.id)) {
+    actualizarFila(hoja, d.id, campos);
+  } else {
+    appendRow(hoja, Object.assign({ id: d.id || nuevoId }, campos, soloAlCrear));
+  }
+}
+
+/* ============================================================
+ *  DATOS PARA LA APP
+ * ============================================================ */
+
+function bootstrap() {
+  const cfg = leerConfig();
+  const tc = num(cfg.tipo_cambio);
+  const hoy = hoyStr();
+  const mes = hoy.slice(0, 7);
+  const feriados = listaFeriados(cfg);
+
+  const cuentas = readTable('Cuentas');
+  const categorias = readTable('Categorias');
+  const movs = readTable('Movimientos');
+  const deudas = readTable('Deudas');
+  const eventos = readTable('DeudaEventos');
+  const historial = readTable('HistorialDeuda');
+
+  const aArs = (monto, moneda) => moneda === 'USD' ? monto * tc : monto;
+
+  // --- Saldos de cuentas ---
+  const saldo = {};
+  cuentas.forEach(c => { saldo[c.id] = num(c.saldo_inicial); });
+  movs.forEach(m => {
+    const monto = num(m.monto);
+    if (m.tipo === 'ingreso') saldo[m.cuenta] = (saldo[m.cuenta] || 0) + monto;
+    else if (m.tipo === 'egreso') saldo[m.cuenta] = (saldo[m.cuenta] || 0) - monto;
+    else if (m.tipo === 'transferencia') {
+      saldo[m.cuenta] = (saldo[m.cuenta] || 0) - monto;
+      saldo[m.cuenta_destino] = (saldo[m.cuenta_destino] || 0) + (num(m.monto_destino) || monto);
+    }
+  });
+  const cuentasOut = cuentas.map(c => ({
+    id: c.id, nombre: c.nombre, tipo: c.tipo, moneda: c.moneda || 'ARS',
+    saldo_inicial: num(c.saldo_inicial), ambito: c.ambito || '',
+    colchon: bool(c.colchon), activa: bool(c.activa),
+    saldo: redondear(saldo[c.id] || 0)
+  }));
+
+  // --- Deudas ---
+  const deudasOut = deudas.map(d => {
+    const s = redondear(saldoDeuda(d, eventos, movs));
+    const cuota = num(d.cuota);
+    const proxVto = d.vencimiento ? proximaFecha(d.vencimiento, hoy, feriados) : '';
+    const proxCierre = d.cierre ? proximaFecha(d.cierre, hoy, feriados) : '';
+    let cuotasEst = '', finEst = '';
+    if (cuota > 0 && s > 0) {
+      cuotasEst = Math.ceil(s / cuota - 1e-9);
+      if (proxVto) finEst = sumarMesesRegla(d.vencimiento, proxVto, cuotasEst - 1, feriados);
+    }
+    return {
+      id: d.id, tipo: d.tipo, acreedor: d.acreedor, moneda: d.moneda || 'ARS',
+      saldo_inicial: num(d.saldo_inicial), cuota: cuota, cuotas_restantes: num(d.cuotas_restantes),
+      vencimiento: d.vencimiento || '', cierre: d.cierre || '', tasa: num(d.tasa),
+      pago_minimo: num(d.pago_minimo), estado: d.estado || 'activa', notas: d.notas || '',
+      fecha_alta: d.fecha_alta || '',
+      saldo: s, saldoArs: redondear(aArs(s, d.moneda)),
+      proxVto: proxVto, proxCierre: proxCierre, cuotasEst: cuotasEst, finEst: finEst
+    };
+  });
+  const activas = deudasOut.filter(d => d.estado === 'activa');
+
+  // --- Movimientos del mes ---
+  const delMes = movs.filter(m => String(m.fecha).slice(0, 7) === mes);
+  const tot = { ingresos: { PERSONAL: 0, NEGOCIO: 0 }, egresos: { PERSONAL: 0, NEGOCIO: 0 }, pagosDeudas: 0 };
+  const gastoCat = {};
+  const catPadre = {};
+  categorias.forEach(c => { catPadre[c.id] = c.padre || ''; });
+  delMes.forEach(m => {
+    const v = aArs(num(m.monto), m.moneda);
+    const amb = m.ambito === 'NEGOCIO' ? 'NEGOCIO' : 'PERSONAL';
+    if (m.tipo === 'ingreso') tot.ingresos[amb] += v;
+    if (m.tipo === 'egreso') {
+      tot.egresos[amb] += v;
+      if (m.deuda || m.categoria === 'cat_deudas') tot.pagosDeudas += v;
+      if (m.categoria) {
+        gastoCat[m.categoria] = (gastoCat[m.categoria] || 0) + v;
+        const p = catPadre[m.categoria];
+        if (p) gastoCat[p] = (gastoCat[p] || 0) + v;   // suma también al padre
+      }
+    }
+  });
+
+  // --- Dashboard ---
+  const disponible = cuentasOut.filter(c => c.activa && !c.colchon)
+    .reduce((a, c) => a + aArs(c.saldo, c.moneda), 0);
+  const colchon = cuentasOut.filter(c => c.activa && c.colchon)
+    .reduce((a, c) => a + aArs(c.saldo, c.moneda), 0);
+  const deudaTotal = activas.reduce((a, d) => a + Math.max(0, d.saldoArs), 0);
+  const deudaUsd = activas.filter(d => d.moneda === 'USD').reduce((a, d) => a + Math.max(0, d.saldo), 0);
+  const deudaRef = Math.max(deudaTotal, ...historial.map(h => num(h.deuda_total_ars)), 0);
+
+  const limite = sumarDias(hoy, 7);
+  const vencimientos = [];
+  activas.forEach(d => {
+    if (d.proxVto && d.proxVto <= limite) {
+      vencimientos.push({
+        deuda: d.id, fecha: d.proxVto, acreedor: d.acreedor, que: 'Vencimiento',
+        monto: d.tipo === 'tarjeta' ? (d.pago_minimo || d.cuota) : d.cuota, moneda: d.moneda
+      });
+    }
+    if (d.proxCierre && d.proxCierre <= limite) {
+      vencimientos.push({ deuda: d.id, fecha: d.proxCierre, acreedor: d.acreedor, que: 'Cierre', monto: '', moneda: d.moneda });
+    }
+  });
+  vencimientos.sort((a, b) => a.fecha < b.fecha ? -1 : 1);
+
+  // --- Categorías más usadas (últimos 90 días) ---
+  const desde = sumarDias(hoy, -90);
+  const usos = {};
+  movs.filter(m => m.categoria && String(m.fecha) >= desde)
+    .forEach(m => { usos[m.categoria] = (usos[m.categoria] || 0) + 1; });
+  let rapidas = Object.keys(usos).sort((a, b) => usos[b] - usos[a]);
+  CATS_RAPIDAS_DEFAULT.forEach(id => { if (rapidas.indexOf(id) < 0) rapidas.push(id); });
+
+  // --- Últimos movimientos ---
+  const recientes = movs.slice().sort((a, b) =>
+    String(b.fecha).localeCompare(String(a.fecha)) || tsNum(b.creado) - tsNum(a.creado)
+  ).slice(0, 200).map(m => ({
+    id: m.id, fecha: m.fecha, tipo: m.tipo, monto: num(m.monto), moneda: m.moneda,
+    cuenta: m.cuenta, cuenta_destino: m.cuenta_destino, monto_destino: num(m.monto_destino),
+    categoria: m.categoria, ambito: m.ambito, deuda: m.deuda, nota: m.nota
+  }));
+
+  return {
+    hoy: hoy,
+    actualizado: new Date().toISOString(),
+    config: cfg,
+    cuentas: cuentasOut,
+    categorias: categorias.map(c => ({
+      id: c.id, nombre: c.nombre, padre: c.padre || '', tipo: c.tipo, ambito: c.ambito || '',
+      presupuesto: num(c.presupuesto), activa: bool(c.activa)
+    })),
+    deudas: deudasOut,
+    movimientos: recientes,
+    rapidas: rapidas,
+    historial: historial.map(h => ({ mes: h.mes, deuda_total_ars: num(h.deuda_total_ars) })),
+    dashboard: {
+      mes: mes,
+      tipoCambio: tc,
+      ingresos: tot.ingresos,
+      egresos: tot.egresos,
+      pagosDeudas: redondear(tot.pagosDeudas),
+      gastoPorCategoria: gastoCat,
+      disponible: redondear(disponible),
+      colchon: redondear(colchon),
+      metaColchon: num(cfg.meta_colchon),
+      deudaTotal: redondear(deudaTotal),
+      deudaUsd: redondear(deudaUsd),
+      deudaRef: redondear(deudaRef),
+      cuotasMensuales: redondear(activas.reduce((a, d) => a + aArs(d.cuota || 0, d.moneda), 0)),
+      vencimientos: vencimientos
+    }
+  };
+}
+
+/**
+ * Saldo de una deuda:
+ *   punto de partida = saldo inicial, o el último "resumen" (saldo informado)
+ *   + intereses, consumos y ajustes posteriores
+ *   − pagos posteriores (movimientos vinculados a la deuda)
+ */
+function saldoDeuda(d, eventos, movs) {
+  let base = num(d.saldo_inicial);
+  let baseTs = tsNum(d.creado);
+  const evs = eventos.filter(e => e.deuda === d.id).sort((a, b) => tsNum(a.creado) - tsNum(b.creado));
+  evs.forEach(e => {
+    if (e.tipo === 'resumen') { base = num(e.monto); baseTs = tsNum(e.creado); }
+  });
+  let s = base;
+  evs.forEach(e => {
+    if (e.tipo !== 'resumen' && tsNum(e.creado) > baseTs) s += num(e.monto);
+  });
+  movs.forEach(m => {
+    if (m.deuda === d.id && m.tipo === 'egreso' && tsNum(m.creado) > baseTs) {
+      s -= num(m.monto_destino) || num(m.monto);   // monto_destino = lo aplicado en la moneda de la deuda
+    }
+  });
+  return s;
+}
+
+/* ============================================================
+ *  FECHAS (se trabaja con texto "aaaa-mm-dd" y fechas UTC)
+ * ============================================================ */
+
+function hoyStr() { return Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd'); }
+function aFecha(s) { const p = String(s).split('-').map(Number); return new Date(Date.UTC(p[0], p[1] - 1, p[2])); }
+function aStr(d) { return d.toISOString().slice(0, 10); }
+function sumarDias(s, n) { const d = aFecha(s); d.setUTCDate(d.getUTCDate() + n); return aStr(d); }
+function validarFecha(s) { return /^\d{4}-\d{2}-\d{2}$/.test(String(s || '')) ? String(s) : ''; }
+
+function listaFeriados(cfg) {
+  return String(cfg.feriados || '').split(/[,\s;]+/).filter(x => /^\d{4}-\d{2}-\d{2}$/.test(x));
+}
+
+function esHabil(d, feriados) {
+  const dow = d.getUTCDay();
+  if (dow === 0 || dow === 6) return false;
+  const s = aStr(d);
+  if (FERIADOS_FIJOS.indexOf(s.slice(5)) >= 0) return false;
+  return feriados.indexOf(s) < 0;
+}
+
+/** Fecha de una regla ("10", "2-habil", "3-jue") en un mes dado (m = 0..11). */
+function fechaRegla(regla, y, m, feriados) {
+  regla = String(regla).trim().toLowerCase();
+  const ultimo = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  let r;
+  if ((r = regla.match(/^(\d{1,2})$/))) {
+    return aStr(new Date(Date.UTC(y, m, Math.min(Number(r[1]), ultimo))));
+  }
+  if ((r = regla.match(/^(\d)-habil$/))) {
+    let n = 0;
+    for (let dia = 1; dia <= ultimo; dia++) {
+      const d = new Date(Date.UTC(y, m, dia));
+      if (esHabil(d, feriados) && ++n === Number(r[1])) return aStr(d);
+    }
+    return '';
+  }
+  if ((r = regla.match(/^(\d)-(dom|lun|mar|mie|jue|vie|sab)$/))) {
+    const dow = ['dom', 'lun', 'mar', 'mie', 'jue', 'vie', 'sab'].indexOf(r[2]);
+    let n = 0;
+    for (let dia = 1; dia <= ultimo; dia++) {
+      const d = new Date(Date.UTC(y, m, dia));
+      if (d.getUTCDay() === dow && ++n === Number(r[1])) return aStr(d);
+    }
+    return '';
+  }
+  return '';
+}
+
+/** Próxima fecha (hoy incluido) que cumple la regla. */
+function proximaFecha(regla, hoy, feriados) {
+  const h = aFecha(hoy);
+  for (let k = 0; k < 3; k++) {
+    const f = fechaRegla(regla, h.getUTCFullYear(), h.getUTCMonth() + k, feriados);
+    if (f && f >= hoy) return f;
+  }
+  return '';
+}
+
+/** La fecha de la regla, n meses después de "desde". */
+function sumarMesesRegla(regla, desde, n, feriados) {
+  const d = aFecha(desde);
+  const fecha = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + n, 1));
+  return fechaRegla(regla, fecha.getUTCFullYear(), fecha.getUTCMonth(), feriados);
+}
+
+/* ============================================================
+ *  ACCESO A HOJAS
+ * ============================================================ */
+
+function hoja(nombre) {
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(nombre);
+  if (!sh) throw new Error('Falta la hoja "' + nombre + '". Ejecutá setup().');
+  return sh;
+}
+
+/** Lee una hoja como lista de objetos { columna: valor }. */
+function readTable(nombre) {
+  const sh = hoja(nombre);
+  const last = sh.getLastRow();
+  if (last < 2) return [];
+  const cols = HOJAS[nombre];
+  const vals = sh.getRange(2, 1, last - 1, cols.length).getValues();
+  return vals.filter(r => r.some(v => v !== '' && v !== null)).map(r => {
+    const o = {};
+    cols.forEach((c, i) => {
+      let v = r[i];
+      if (v instanceof Date && (COLS_FECHA.indexOf(c) >= 0 || c === 'mes')) {
+        v = Utilities.formatDate(v, TZ, c === 'mes' ? 'yyyy-MM' : 'yyyy-MM-dd');
+      }
+      o[c] = (typeof v === 'string') ? v.trim() : v;
+    });
+    return o;
+  });
+}
+
+function appendRow(nombre, obj) {
+  const cols = HOJAS[nombre];
+  hoja(nombre).appendRow(cols.map(c => obj[c] === undefined ? '' : obj[c]));
+}
+
+function filaDe(nombre, id) {
+  const sh = hoja(nombre);
+  const last = sh.getLastRow();
+  if (last < 2 || !id) return -1;
+  const ids = sh.getRange(2, 1, last - 1, 1).getValues();
+  for (let i = 0; i < ids.length; i++) if (String(ids[i][0]) === String(id)) return i + 2;
+  return -1;
+}
+
+function buscar(nombre, id) {
+  if (!id) return null;
+  return readTable(nombre).filter(r => String(r.id) === String(id))[0] || null;
+}
+
+function actualizarFila(nombre, id, cambios) {
+  const fila = filaDe(nombre, id);
+  if (fila < 0) throw new Error('No existe el registro ' + id);
+  const cols = HOJAS[nombre];
+  const sh = hoja(nombre);
+  const actual = sh.getRange(fila, 1, 1, cols.length).getValues()[0];
+  const nuevo = cols.map((c, i) => cambios[c] === undefined ? actual[i] : cambios[c]);
+  sh.getRange(fila, 1, 1, cols.length).setValues([nuevo]);
+}
+
+function borrarFila(nombre, id) {
+  const fila = filaDe(nombre, id);
+  if (fila > 0) hoja(nombre).deleteRow(fila);
+}
+
+function leerConfig() {
+  const o = {};
+  readTable('Config').forEach(r => { o[r.clave] = r.valor; });
+  return o;
+}
+
+function setConfig(clave, valor) {
+  const sh = hoja('Config');
+  const last = sh.getLastRow();
+  const claves = last >= 2 ? sh.getRange(2, 1, last - 1, 1).getValues().map(r => String(r[0])) : [];
+  const i = claves.indexOf(clave);
+  if (i >= 0) sh.getRange(i + 2, 2).setValue(valor);
+  else sh.appendRow([clave, valor]);
+}
+
+/* ============================================================
+ *  UTILIDADES
+ * ============================================================ */
+
+function num(v) {
+  if (typeof v === 'number') return v;
+  const n = Number(String(v === undefined || v === null ? '' : v).replace(',', '.'));
+  return isNaN(n) ? 0 : n;
+}
+function bool(v) { return v === true || String(v).toUpperCase() === 'TRUE' || v === 'sí' || v === 1; }
+function tsNum(v) {
+  if (v instanceof Date) return v.getTime();
+  if (typeof v === 'number') return v;
+  const t = Date.parse(v);
+  return isNaN(t) ? 0 : t;
+}
+function redondear(n) { return Math.round(n * 100) / 100; }
+function req(v, msg) { if (!String(v || '').trim()) throw new Error(msg); return String(v).trim(); }
