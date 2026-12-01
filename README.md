@@ -33,6 +33,10 @@ También podés subir la carpeta a tu propio hosting, siempre que tenga **https*
 ## Cómo cargar las deudas
 - **Tarjeta:** saldo = total del último resumen, pago mínimo, vencimiento `2-habil`, cierre `3-jue`.
   Cuando llega un resumen nuevo: **Actualizar saldo → Llegó un resumen nuevo**.
+  - **Compras con tarjeta:** al cargar un gasto, elegí la tarjeta en «Cuenta o tarjeta» y la cantidad de cuotas. La compra suma a la deuda de la tarjeta y no toca tus cuentas. El gasto se reparte una cuota por mes desde el mes de la compra.
+  - **Simulación:** antes de guardar ves en qué resumen entra cada cuota y cuánto queda comprometido. Si las cuotas pasan tu límite (15% de los ingresos por defecto, se cambia en Ajustes → Metas), aparece en rojo.
+  - **Cuotas que ya venías pagando:** en la tarjeta, «Cargar cuota que ya venías pagando», con el monto y las cuotas que faltan.
+  - **Pagar el resumen** no cuenta como gasto (las compras ya se contaron). Los intereses que cargues con «Actualizar saldo → Interés o cargo» van a «Intereses y comisiones».
 - **Préstamo:** cargá el **capital que debés**, la **TNA**, las **cuotas que faltan**, el IVA sobre intereses (21% por defecto) y el seguro si lo hay. La app calcula cada cuota por sistema francés: la cuota pura es fija y el IVA baja mes a mes junto con el interés. Cada pago descuenta del capital solo la parte que no es interés, IVA ni cargos. Si la app se desfasa del homebanking, usá **Actualizar saldo → Informar el saldo actual** con el capital que figura ahí.
   Sin TNA, el préstamo funciona como antes: cuota fija y botón **Calcular saldo**.
 - **Personal:** saldo y moneda. Cuota y vencimiento son opcionales.

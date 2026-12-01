@@ -29,12 +29,14 @@ const HOJAS = {
   Cuentas:        ['id', 'nombre', 'tipo', 'moneda', 'saldo_inicial', 'ambito', 'colchon', 'activa', 'creado'],
   Categorias:     ['id', 'nombre', 'padre', 'tipo', 'ambito', 'presupuesto', 'activa'],
   Movimientos:    ['id', 'fecha', 'tipo', 'monto', 'moneda', 'cuenta', 'cuenta_destino', 'monto_destino',
-                   'categoria', 'ambito', 'deuda', 'nota', 'creado'],
+                   'categoria', 'ambito', 'deuda', 'nota', 'creado',
+                   'tarjeta', 'cuotas'],   // compra con tarjeta: id de la tarjeta (deuda) y cantidad de cuotas
   Deudas:         ['id', 'tipo', 'acreedor', 'moneda', 'saldo_inicial', 'fecha_alta', 'cuota', 'cuotas_restantes',
                    'vencimiento', 'cierre', 'tasa', 'pago_minimo', 'estado', 'notas', 'creado',
                    'iva', 'cargos'],   // iva: % sobre intereses (préstamos) · cargos: seguro y otros fijos por mes
   DeudaEventos:   ['id', 'deuda', 'fecha', 'tipo', 'monto', 'nota', 'creado'],
-  TarjetaCuotas:  ['id', 'deuda', 'descripcion', 'monto_cuota', 'cuotas_totales', 'cuota_actual', 'fecha_primera'],
+  // Cuotas que ya venías pagando antes de usar la app. fecha_primera = mes (aaaa-mm) del cierre en que entra la próxima cuota
+  TarjetaCuotas:  ['id', 'deuda', 'descripcion', 'monto_cuota', 'cuotas_totales', 'cuota_actual', 'fecha_primera', 'categoria', 'creado'],
   HistorialDeuda: ['mes', 'deuda_total_ars', 'deuda_total_usd', 'tipo_cambio', 'creado'],
   Log:            ['op_id', 'accion', 'creado']   // operaciones ya procesadas (evita duplicados)
 };
@@ -49,6 +51,7 @@ const CONFIG_INICIAL = {
   tipo_cambio: '',
   tipo_cambio_fecha: '',
   meta_colchon: 10000000,
+  limite_cuotas: 15,      // % de los ingresos que pueden ir a cuotas de tarjeta
   monto_mensual_deudas: 700000,
   feriados: ''            // ej: 2027-02-08,2027-02-09 (carnaval)
 };
@@ -81,6 +84,7 @@ const CATEGORIAS_INICIALES = [
   ['cat_ropa', 'Ropa', '', 'egreso', 'PERSONAL'],
   ['cat_impuestos', 'Impuestos', '', 'egreso', ''],
   ['cat_deudas', 'Pago de deudas', '', 'egreso', 'PERSONAL'],   // id fijo: la app lo usa para pagos
+  ['cat_intereses', 'Intereses y comisiones', '', 'egreso', 'PERSONAL'],   // id fijo: intereses de deudas
   ['cat_neg_insumos', 'Negocio-Insumos', '', 'egreso', 'NEGOCIO'],
   ['cat_neg_servicios', 'Negocio-Servicios', '', 'egreso', 'NEGOCIO'],
   ['cat_neg_envios', 'Negocio-Envíos', '', 'egreso', 'NEGOCIO'],
@@ -161,6 +165,16 @@ function completarEncabezados(sh, cols) {
   sh.getRange(1, 1, 1, cols.length).setValues([cols]).setFontWeight('bold');
 }
 
+/** Ajustes de versiones nuevas sobre planillas ya creadas. */
+function migrar() {
+  ['Deudas', 'Movimientos', 'TarjetaCuotas'].forEach(n => completarEncabezados(hoja(n), HOJAS[n]));
+  if (!buscar('Categorias', 'cat_intereses')) {
+    appendRow('Categorias', { id: 'cat_intereses', nombre: 'Intereses y comisiones', padre: '', tipo: 'egreso', ambito: 'PERSONAL', presupuesto: '', activa: true });
+  }
+  const cfg = leerConfig();
+  if (!('limite_cuotas' in cfg)) appendRow('Config', { clave: 'limite_cuotas', valor: 15 });
+}
+
 /** Muestra el token en el registro de ejecución. */
 function mostrarToken() {
   Logger.log('Token: ' + PropertiesService.getScriptProperties().getProperty('TOKEN'));
@@ -213,7 +227,7 @@ function doPost(e) {
   const lock = LockService.getScriptLock();
   lock.waitLock(25000);
   try {
-    completarEncabezados(hoja('Deudas'), HOJAS.Deudas);
+    migrar();
     const hechos = [];
     const errores = [];
     const procesados = new Set(readTable('Log').map(r => String(r.op_id)));
@@ -260,6 +274,24 @@ function aplicarOp(op) {
       actualizarFila('Movimientos', d.id, armarMovimiento(d));
       return;
     }
+
+    case 'plan.save': {
+      const tj = buscar('Deudas', d.deuda);
+      if (!tj || tj.tipo !== 'tarjeta') throw new Error('Tarjeta inexistente');
+      const campos = {
+        deuda: tj.id, descripcion: req(d.descripcion, 'Falta la descripción'),
+        monto_cuota: num(d.monto_cuota), cuotas_totales: Math.max(1, Math.round(num(d.cuotas_totales))),
+        cuota_actual: 1, fecha_primera: /^\d{4}-\d{2}$/.test(String(d.fecha_primera)) ? d.fecha_primera : hoyStr().slice(0, 7),
+        categoria: d.categoria || ''
+      };
+      if (!(campos.monto_cuota > 0)) throw new Error('El monto de la cuota tiene que ser mayor a cero');
+      guardar('TarjetaCuotas', d, op.id, campos, { creado: creado });
+      return;
+    }
+
+    case 'plan.del':
+      borrarFila('TarjetaCuotas', d.id);
+      return;
 
     case 'mov.del':
       borrarFila('Movimientos', d.id);
@@ -340,6 +372,18 @@ function armarMovimiento(d) {
   if (tipos.indexOf(d.tipo) < 0) throw new Error('Tipo de movimiento inválido');
   const monto = num(d.monto);
   if (!(monto > 0)) throw new Error('El monto tiene que ser mayor a cero');
+  if (d.tarjeta) {
+    // Compra con tarjeta: no toca ninguna cuenta, suma a la deuda de la tarjeta
+    const tj = buscar('Deudas', d.tarjeta);
+    if (!tj || tj.tipo !== 'tarjeta') throw new Error('Tarjeta inexistente');
+    if (d.tipo !== 'egreso') throw new Error('Con tarjeta solo se cargan gastos');
+    return {
+      fecha: validarFecha(d.fecha) || hoyStr(), tipo: 'egreso', monto: monto, moneda: tj.moneda || 'ARS',
+      cuenta: '', cuenta_destino: '', monto_destino: '', categoria: d.categoria || '',
+      ambito: d.ambito === 'NEGOCIO' ? 'NEGOCIO' : 'PERSONAL', deuda: '', nota: String(d.nota || '').slice(0, 300),
+      tarjeta: tj.id, cuotas: Math.max(1, Math.min(60, Math.round(num(d.cuotas) || 1)))
+    };
+  }
   const cuenta = buscar('Cuentas', d.cuenta);
   if (!cuenta) throw new Error('Cuenta inexistente');
   let destino = null;
@@ -359,7 +403,8 @@ function armarMovimiento(d) {
     categoria: d.tipo === 'transferencia' ? '' : (d.categoria || ''),
     ambito: d.ambito === 'NEGOCIO' ? 'NEGOCIO' : 'PERSONAL',
     deuda: d.tipo === 'egreso' ? (d.deuda || '') : '',
-    nota: String(d.nota || '').slice(0, 300)
+    nota: String(d.nota || '').slice(0, 300),
+    tarjeta: '', cuotas: ''
   };
 }
 
@@ -389,6 +434,9 @@ function bootstrap() {
   const deudas = readTable('Deudas');
   const eventos = readTable('DeudaEventos');
   const historial = readTable('HistorialDeuda');
+  const planesPrevios = readTable('TarjetaCuotas');
+  const catNom = {};
+  categorias.forEach(c => { catNom[c.id] = c.nombre; });
 
   const aArs = (monto, moneda) => moneda === 'USD' ? monto * tc : monto;
 
@@ -397,6 +445,7 @@ function bootstrap() {
   cuentas.forEach(c => { saldo[c.id] = num(c.saldo_inicial); });
   movs.forEach(m => {
     const monto = num(m.monto);
+    if (m.tarjeta) return;   // las compras con tarjeta no mueven ninguna cuenta
     if (m.tipo === 'ingreso') saldo[m.cuenta] = (saldo[m.cuenta] || 0) + monto;
     else if (m.tipo === 'egreso') saldo[m.cuenta] = (saldo[m.cuenta] || 0) - monto;
     else if (m.tipo === 'transferencia') {
@@ -413,7 +462,8 @@ function bootstrap() {
 
   // --- Deudas ---
   const deudasOut = deudas.map(d => {
-    const s = redondear(saldoDeuda(d, eventos, movs));
+    const planes = d.tipo === 'tarjeta' ? planesTarjeta(d, movs, planesPrevios, feriados, catNom) : [];
+    const s = redondear(saldoDeuda(d, eventos, movs, planes, feriados));
     const cuota = num(d.cuota);
     const proxVto = d.vencimiento ? proximaFecha(d.vencimiento, hoy, feriados) : '';
     const proxCierre = d.cierre ? proximaFecha(d.cierre, hoy, feriados) : '';
@@ -439,7 +489,8 @@ function bootstrap() {
       saldo: s, saldoArs: redondear(aArs(s, d.moneda)),
       proxVto: proxVto, proxCierre: proxCierre, cuotasEst: cuotasEst, finEst: finEst,
       iva: d.iva === '' || d.iva === undefined ? '' : num(d.iva), cargos: num(d.cargos),
-      proxCuota: redondear(proxCuota || 0), detalleCuota: detalle, totalAPagar: totalAPagar
+      proxCuota: redondear(proxCuota || 0), detalleCuota: detalle, totalAPagar: totalAPagar,
+      tarjeta: d.tipo === 'tarjeta' ? resumenTarjeta(d, planes, hoy, feriados) : null
     };
   });
   const activas = deudasOut.filter(d => d.estado === 'activa');
@@ -453,19 +504,47 @@ function bootstrap() {
     meses[clave] = { mes: clave, ingresos: { PERSONAL: 0, NEGOCIO: 0 }, egresos: { PERSONAL: 0, NEGOCIO: 0 },
                      pagosDeudas: 0, categorias: {}, cantidad: 0 };
   }
+  const esTarjeta = {};
+  deudas.forEach(d => { esTarjeta[d.id] = d.tipo === 'tarjeta'; });
+  const sumarGasto = (clave, amb, cat, v) => {
+    const M = meses[clave]; if (!M) return;
+    M.egresos[amb] += v;
+    M.categorias[cat] = redondear((M.categorias[cat] || 0) + v);
+  };
   movs.forEach(m => {
-    const M = meses[String(m.fecha).slice(0, 7)];
-    if (!M || m.tipo === 'transferencia') return;
+    if (m.tipo === 'transferencia') return;
     const v = aArs(num(m.monto), m.moneda);
     const amb = m.ambito === 'NEGOCIO' ? 'NEGOCIO' : 'PERSONAL';
-    M.cantidad++;
-    if (m.tipo === 'ingreso') M.ingresos[amb] += v;
-    if (m.tipo === 'egreso') {
-      M.egresos[amb] += v;
-      if (m.deuda || m.categoria === 'cat_deudas') M.pagosDeudas += v;
+    const clave = String(m.fecha).slice(0, 7);
+    if (m.tarjeta) {
+      // Compra con tarjeta: el gasto se reparte una cuota por mes desde el mes de la compra
+      const n = Math.max(1, num(m.cuotas) || 1);
+      for (let k = 0; k < n; k++) sumarGasto(mesMas(clave, k), amb, m.categoria || '_sin', v / n);
+      if (meses[clave]) meses[clave].cantidad++;
+      return;
     }
-    const k = m.categoria || '_sin';
-    M.categorias[k] = redondear((M.categorias[k] || 0) + v);
+    const M = meses[clave];
+    if (!M) return;
+    M.cantidad++;
+    if (m.tipo === 'ingreso') {
+      M.ingresos[amb] += v;
+      M.categorias[m.categoria || '_sin'] = redondear((M.categorias[m.categoria || '_sin'] || 0) + v);
+      return;
+    }
+    if (m.deuda || m.categoria === 'cat_deudas') M.pagosDeudas += v;
+    if (m.deuda && esTarjeta[m.deuda]) return;   // pagar la tarjeta no es gasto: las compras ya se contaron
+    sumarGasto(clave, amb, m.categoria || '_sin', v);
+  });
+  // Cuotas que venías pagando de antes: gasto en el mes de cada cierre
+  deudas.filter(d => d.tipo === 'tarjeta').forEach(d => {
+    planesTarjeta(d, [], planesPrevios, feriados, catNom).forEach(pl => {
+      for (let k = 0; k < pl.n; k++) sumarGasto(mesMas(pl.mesPrimero, k), 'PERSONAL', pl.categoria || 'cat_otros_eg', aArs(pl.cuota, d.moneda));
+    });
+  });
+  // Intereses y cargos informados en las deudas: gasto
+  eventos.filter(e => e.tipo === 'interes').forEach(e => {
+    const de = deudas.filter(x => x.id === e.deuda)[0];
+    sumarGasto(String(e.fecha).slice(0, 7), 'PERSONAL', 'cat_intereses', aArs(num(e.monto), de ? de.moneda : 'ARS'));
   });
 
   // --- Mes actual ---
@@ -562,13 +641,20 @@ function bootstrap() {
  *   + intereses, consumos y ajustes posteriores
  *   − pagos posteriores (movimientos vinculados a la deuda)
  */
-function saldoDeuda(d, eventos, movs) {
+function saldoDeuda(d, eventos, movs, planes, feriados) {
   let base = num(d.saldo_inicial);
   let baseTs = tsNum(d.creado);
+  let baseFecha = d.fecha_alta || aStr(new Date(baseTs || Date.now()));
   const evs = eventos.filter(e => e.deuda === d.id).sort((a, b) => tsNum(a.creado) - tsNum(b.creado));
   evs.forEach(e => {
-    if (e.tipo === 'resumen') { base = num(e.monto); baseTs = tsNum(e.creado); }
+    if (e.tipo === 'resumen') { base = num(e.monto); baseTs = tsNum(e.creado); baseFecha = e.fecha || baseFecha; }
   });
+  // Tarjeta: el saldo informado incluye lo facturado hasta el último cierre.
+  // Se suman las cuotas que entran en cierres posteriores (compras nuevas y cuotas a vencer).
+  if (planes && planes.length) {
+    const corte = ultimoMesCerrado(d, baseFecha, feriados);
+    planes.forEach(pl => { for (let k = 0; k < pl.n; k++) if (mesMas(pl.mesPrimero, k) > corte) base += pl.cuota; });
+  }
   // Eventos y pagos posteriores, en orden cronológico
   const pasos = [];
   evs.forEach(e => { if (e.tipo !== 'resumen' && tsNum(e.creado) > baseTs) pasos.push({ ts: tsNum(e.creado), suma: num(e.monto) }); });
@@ -593,6 +679,87 @@ function saldoDeuda(d, eventos, movs) {
  *   cargos= seguro y otros cargos fijos por cuota
  *   cuota = cuota pura (capital + interés), fija
  * ============================================================ */
+
+/* ============================================================
+ *  TARJETAS: compras en cuotas y cierres
+ *   Cada cuota entra en el resumen de un cierre. Un cierre se
+ *   identifica por su mes (aaaa-mm). Una compra hecha hasta el día
+ *   del cierre entra en ese resumen; después, en el siguiente.
+ * ============================================================ */
+
+function mesMas(ym, k) {
+  const p = String(ym).split('-').map(Number);
+  const d = new Date(Date.UTC(p[0], p[1] - 1 + k, 1));
+  return aStr(d).slice(0, 7);
+}
+function fechaCierre(d, ym, feriados) {
+  const p = ym.split('-').map(Number);
+  return (d.cierre && fechaRegla(d.cierre, p[0], p[1] - 1, feriados)) || aStr(new Date(Date.UTC(p[0], p[1], 0)));
+}
+/** Mes del cierre en que entra una compra hecha en "fecha". */
+function mesDeCierre(d, fecha, feriados) {
+  const ym = String(fecha).slice(0, 7);
+  return fecha <= fechaCierre(d, ym, feriados) ? ym : mesMas(ym, 1);
+}
+/** Último cierre ya ocurrido a una fecha (lo que ya está facturado). */
+function ultimoMesCerrado(d, fecha, feriados) {
+  const ym = String(fecha).slice(0, 7);
+  return fecha > fechaCierre(d, ym, feriados) ? ym : mesMas(ym, -1);
+}
+/** Vencimiento del resumen que cierra en el mes ym (el primero después del cierre). */
+function vencimientoDeCierre(d, ym, feriados) {
+  if (!d.vencimiento) return '';
+  return proximaFecha(d.vencimiento, sumarDias(fechaCierre(d, ym, feriados), 1), feriados);
+}
+
+/** Planes de cuotas de una tarjeta: compras cargadas en la app + cuotas previas. */
+function planesTarjeta(d, movs, previos, feriados, catNom) {
+  const out = [];
+  movs.forEach(m => {
+    if (m.tarjeta !== d.id || m.tipo !== 'egreso') return;
+    const n = Math.max(1, num(m.cuotas) || 1);
+    out.push({ id: m.id, origen: 'compra', descripcion: m.nota || catNom[m.categoria] || 'Compra', categoria: m.categoria,
+               fecha: m.fecha, total: num(m.monto), n: n, cuota: num(m.monto) / n, mesPrimero: mesDeCierre(d, m.fecha, feriados) });
+  });
+  previos.forEach(p => {
+    if (p.deuda !== d.id) return;
+    const n = Math.max(1, num(p.cuotas_totales));
+    out.push({ id: p.id, origen: 'previa', descripcion: p.descripcion, categoria: p.categoria, fecha: '',
+               total: num(p.monto_cuota) * n, n: n, cuota: num(p.monto_cuota), mesPrimero: String(p.fecha_primera).slice(0, 7) });
+  });
+  return out;
+}
+
+/** Datos para la pantalla: próximo cierre, cuotas a vencer, planes activos y compromiso por mes. */
+function resumenTarjeta(d, planes, hoy, feriados) {
+  const abierto = mesDeCierre(d, hoy, feriados);
+  const periodos = [];
+  for (let k = 0; k < 7; k++) {
+    const ym = mesMas(abierto, k);
+    periodos.push({ mes: ym, cierre: fechaCierre(d, ym, feriados), vence: vencimientoDeCierre(d, ym, feriados), cuotas: 0 });
+  }
+  let aVencer = 0;
+  const activos = [];
+  planes.forEach(pl => {
+    let pendientes = 0, ultimo = '';
+    for (let k = 0; k < pl.n; k++) {
+      const ym = mesMas(pl.mesPrimero, k);
+      ultimo = ym;
+      if (ym < abierto) continue;
+      pendientes++;
+      const per = periodos.filter(x => x.mes === ym)[0];
+      if (per) per.cuotas += pl.cuota;
+      if (ym > abierto) aVencer += pl.cuota;
+    }
+    if (pendientes > 0 && pl.n > 1 || (pl.origen === 'previa' && pendientes > 0)) {
+      activos.push({ id: pl.id, origen: pl.origen, descripcion: pl.descripcion, categoria: pl.categoria, fecha: pl.fecha,
+                     cuota: redondear(pl.cuota), n: pl.n, pagadas: pl.n - pendientes, ultimoMes: ultimo, total: redondear(pl.total),
+                     mesPrimero: pl.mesPrimero });
+    }
+  });
+  periodos.forEach(p => { p.cuotas = redondear(p.cuotas); });
+  return { abierto: abierto, proxCierreMonto: periodos[0].cuotas, aVencer: redondear(aVencer), periodos: periodos, planes: activos };
+}
 
 function esPrestamoConTasa(d) { return d.tipo === 'prestamo' && num(d.tasa) > 0; }
 function ivaDe(d) { return d.iva === '' || d.iva === undefined || d.iva === null ? 21 : num(d.iva); }
