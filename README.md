@@ -2,11 +2,12 @@
 
 Son dos partes:
 - **Code.gs**: va en Google Sheets. Es la base de datos y la API.
-- **Carpeta `app/`**: es la app que abrís en el celular. Funciona sin conexión.
+- **Archivos de la raíz** (`index.html`, `sw.js`, `manifest.json`, íconos y `manrope.woff2`): son la app que abrís en el celular. Funciona sin conexión.
+- **`backend/Code.gs`**: el código del Sheet.
 
 ## 1. Google Sheet + Apps Script (5 min)
 1. Creá un Google Sheet nuevo, por ejemplo "Money Manager".
-2. Andá a **Extensiones → Apps Script**. Borrá el código de ejemplo y pegá todo `Code.gs`.
+2. Andá a **Extensiones → Apps Script**. Borrá el código de ejemplo y pegá todo `backend/Code.gs`.
 3. En **Configuración del proyecto (⚙)**, poné la zona horaria **(GMT-03:00) Buenos Aires**.
 4. Elegí la función `setup` arriba y tocá **Ejecutar**. Aceptá los permisos: es tu propio script.
 5. Ejecutá `mostrarToken` y copiá el token que aparece en el registro.
@@ -18,9 +19,7 @@ Son dos partes:
 > Si después cambiás `Code.gs`: **Implementar → Gestionar implementaciones → ✏ → Versión: Nueva**. Así se mantiene la misma URL.
 
 ## 2. Publicar la app (GitHub Pages, gratis)
-1. Creá un repositorio en GitHub, por ejemplo `money`. Puede ser privado solo con un plan pago; si no, público. El código no contiene datos: tus datos quedan en el Sheet.
-2. Subí los 5 archivos de `app/`: `index.html`, `sw.js`, `manifest.json`, `icon-192.png` e `icon-512.png`.
-3. Andá a **Settings → Pages → Branch: main / root → Save**. En un minuto queda en `https://TU_USUARIO.github.io/money/`.
+En este repo: **Settings → Pages → Branch: main / (root) → Save**. En un minuto queda en `https://fukulp.github.io/moneycontrol/`. El código no contiene datos: tus datos quedan en el Sheet.
 
 También podés subir la carpeta a tu propio hosting, siempre que tenga **https**.
 
@@ -42,4 +41,4 @@ También podés subir la carpeta a tu propio hosting, siempre que tenga **https*
 Todo lo que cargás se guarda primero en el teléfono, y el botón de arriba muestra "⏳ N pendientes". Cuando vuelve la señal se envía solo, aunque hayas cerrado la app: se manda la próxima vez que la abras con conexión.
 
 ## Si cambiás `index.html`
-Subí el número en `sw.js` (`money-manager-v1` → `v2`) para que los teléfonos tomen la versión nueva.
+Subí el número en `sw.js` (por ejemplo `money-manager-v2` → `v3`) para que los teléfonos tomen la versión nueva. La app se actualiza la segunda vez que la abrís.

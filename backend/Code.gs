@@ -411,25 +411,42 @@ function bootstrap() {
   });
   const activas = deudasOut.filter(d => d.estado === 'activa');
 
-  // --- Movimientos del mes ---
-  const delMes = movs.filter(m => String(m.fecha).slice(0, 7) === mes);
-  const tot = { ingresos: { PERSONAL: 0, NEGOCIO: 0 }, egresos: { PERSONAL: 0, NEGOCIO: 0 }, pagosDeudas: 0 };
-  const gastoCat = {};
-  const catPadre = {};
-  categorias.forEach(c => { catPadre[c.id] = c.padre || ''; });
-  delMes.forEach(m => {
+  // --- Totales por mes (últimos 12 meses) ---
+  const meses = {};
+  for (let k = 11; k >= 0; k--) {
+    const d = aFecha(mes + '-01');
+    d.setUTCMonth(d.getUTCMonth() - k);
+    const clave = aStr(d).slice(0, 7);
+    meses[clave] = { mes: clave, ingresos: { PERSONAL: 0, NEGOCIO: 0 }, egresos: { PERSONAL: 0, NEGOCIO: 0 },
+                     pagosDeudas: 0, categorias: {}, cantidad: 0 };
+  }
+  movs.forEach(m => {
+    const M = meses[String(m.fecha).slice(0, 7)];
+    if (!M || m.tipo === 'transferencia') return;
     const v = aArs(num(m.monto), m.moneda);
     const amb = m.ambito === 'NEGOCIO' ? 'NEGOCIO' : 'PERSONAL';
-    if (m.tipo === 'ingreso') tot.ingresos[amb] += v;
+    M.cantidad++;
+    if (m.tipo === 'ingreso') M.ingresos[amb] += v;
     if (m.tipo === 'egreso') {
-      tot.egresos[amb] += v;
-      if (m.deuda || m.categoria === 'cat_deudas') tot.pagosDeudas += v;
-      if (m.categoria) {
-        gastoCat[m.categoria] = (gastoCat[m.categoria] || 0) + v;
-        const p = catPadre[m.categoria];
-        if (p) gastoCat[p] = (gastoCat[p] || 0) + v;   // suma también al padre
-      }
+      M.egresos[amb] += v;
+      if (m.deuda || m.categoria === 'cat_deudas') M.pagosDeudas += v;
     }
+    const k = m.categoria || '_sin';
+    M.categorias[k] = redondear((M.categorias[k] || 0) + v);
+  });
+
+  // --- Mes actual ---
+  const tot = meses[mes];
+  const gastoCat = {};
+  const catPadre = {};
+  const catTipo = {};
+  categorias.forEach(c => { catPadre[c.id] = c.padre || ''; catTipo[c.id] = c.tipo; });
+  Object.keys(tot.categorias).forEach(id => {
+    if (catTipo[id] !== 'egreso') return;
+    const v = tot.categorias[id];
+    gastoCat[id] = (gastoCat[id] || 0) + v;
+    const p = catPadre[id];
+    if (p) gastoCat[p] = (gastoCat[p] || 0) + v;   // suma también al padre
   });
 
   // --- Dashboard ---
@@ -486,6 +503,7 @@ function bootstrap() {
     movimientos: recientes,
     rapidas: rapidas,
     historial: historial.map(h => ({ mes: h.mes, deuda_total_ars: num(h.deuda_total_ars) })),
+    meses: Object.keys(meses).sort().map(k => meses[k]),
     dashboard: {
       mes: mes,
       tipoCambio: tc,
