@@ -232,6 +232,7 @@ details.mas{margin-top:14px} details.mas summary{font-weight:700;color:var(--tx2
  * ===================================================================== */
 
 const $ = s => document.querySelector(s);
+const VERSION_BACKEND = 6;   // versión de Code.gs que necesita esta app
 const LS = { conn: 'mm_conn', data: 'mm_data', queue: 'mm_queue', last: 'mm_last' };
 const load = (k, def) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? def; } catch (e) { return def; } };
 const save = (k, v) => localStorage.setItem(k, JSON.stringify(v));
@@ -694,6 +695,7 @@ function rInicio() {
       </div>
     </div>`;
 
+  h += avisoVersion();
   if (queue.length) h += `<div class="aviso">${tile('cloud', COL.amarillo, 'chico', 18)}<span>${queue.length} movimiento${queue.length > 1 ? 's' : ''} guardado${queue.length > 1 ? 's' : ''} en el teléfono. Se envían solos cuando haya conexión.</span></div>`;
   const usd = V.cuentas.some(c => c.moneda === 'USD') || V.deudas.some(d => d.moneda === 'USD');
   if (usd && !tc()) h += `<button class="aviso" style="width:100%;text-align:left" data-act="tcForm">${tile('dollar', COL.verde, 'chico', 18)}<span>Cargá el tipo de cambio para sumar los dólares.</span></button>`;
@@ -749,6 +751,13 @@ function rInicio() {
   h += ult.length ? `<div class="grupo">${ult.map(filaMov).join('')}</div>`
     : vacio('list', 'Todavía no cargaste movimientos.', `<button class="boton azul" style="margin-top:12px" data-act="nuevo">Cargar el primero</button>`);
   return h;
+}
+/** Avisa si la planilla corre un Code.gs más viejo que el que necesita la app. */
+function avisoVersion() {
+  if (!server || (server.version || 0) >= VERSION_BACKEND) return '';
+  return `<div class="aviso" style="border:1.5px solid var(--rojo)">${tile('alert', COL.rojo, 'chico', 18)}
+    <span><b>Tu planilla usa una versión vieja del código.</b> Los préstamos y las tarjetas se calculan mal hasta que la actualices:
+    pegá el Code.gs nuevo en Apps Script y andá a Implementar → Gestionar implementaciones → ✏ → Versión: Nueva → Implementar.</span></div>`;
 }
 function saludo() { const h = new Date().getHours(); return h < 12 ? 'Buenos días' : h < 20 ? 'Buenas tardes' : 'Buenas noches'; }
 
@@ -833,6 +842,7 @@ function rDeudas() {
         <div><div class="k">Podés destinar</div><div class="v num">${fmtC(Number(V.config.monto_mensual_deudas) || 0)}</div></div>
       </div>
     </div>`;
+  h += avisoVersion();
   if (activas.some(d => d.moneda === 'USD') && !tc())
     h += `<button class="aviso" style="width:100%;text-align:left" data-act="tcForm">${tile('dollar', COL.verde, 'chico', 18)}<span>Cargá el tipo de cambio para sumar las deudas en dólares.</span></button>`;
   h += `<div style="margin-top:14px"><button class="boton-ancho claro" data-act="deudaForm">${ic('plus', 20, 2.4)}Nueva deuda</button></div>`;
@@ -1375,14 +1385,18 @@ function renderCarga() {
 function previaPago(de) {
   const pago = parseMonto(F.monto_destino) || parseMonto(F.monto);
   if (!(pago > 0)) return '';
-  const interes = de.saldo * de.tasa / 1200, iva = interes * ivaDe(de) / 100;
+  // Si se está editando un pago de esta deuda, se parte del capital que había antes de ese pago
+  let saldo = de.saldo;
+  const ed = F.editId && V.movimientos.find(m => m.id === F.editId);
+  if (ed && ed.deuda === de.id) saldo += ed.desglose ? ed.desglose.capital : (ed.monto_destino || ed.monto);
+  const interes = saldo * de.tasa / 1200, iva = interes * ivaDe(de) / 100;
   const cargos = Math.min(Number(de.cargos) || 0, Math.max(0, pago - interes - iva));
   const capital = Math.max(0, pago - interes - iva - cargos);
   const fila = (k, v, fuerte) => `<div style="display:flex;justify-content:space-between;font-size:.88rem;padding:2px 0"><span class="muted">${k}</span><span class="num" style="font-weight:${fuerte ? 800 : 600}">${fmtC(v, de.moneda)}</span></div>`;
   return `<div class="tarjeta" style="margin-top:12px;padding:14px">
     <div style="font-weight:800;margin-bottom:4px">Cómo se reparte este pago</div>
     ${fila('Baja el capital', capital, true)}${fila('Interés del mes', interes)}${fila('IVA del interés', iva)}${cargos ? fila('Seguro y cargos', cargos) : ''}
-    <div class="muted" style="font-size:.8rem;margin-top:6px">Solo el interés, el IVA y los cargos cuentan como gasto. Capital que queda: ${fmtC(Math.max(0, de.saldo - capital), de.moneda)}.</div>
+    <div class="muted" style="font-size:.8rem;margin-top:6px">Solo el interés, el IVA y los cargos cuentan como gasto. Capital que queda: ${fmtC(Math.max(0, saldo - capital), de.moneda)}.</div>
   </div>`;
 }
 

@@ -22,6 +22,7 @@
  */
 
 const TZ = 'America/Argentina/Buenos_Aires';
+const VERSION = 6;   // la app avisa si la planilla corre una versión más vieja de este código
 
 // Estructura de cada hoja: nombre → columnas
 const HOJAS = {
@@ -616,6 +617,7 @@ function bootstrap() {
   }));
 
   return {
+    version: VERSION,
     hoy: hoy,
     actualizado: new Date().toISOString(),
     config: cfg,
