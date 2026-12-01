@@ -22,7 +22,7 @@
  */
 
 const TZ = 'America/Argentina/Buenos_Aires';
-const VERSION = 10;   // la app avisa si la planilla corre una versión más vieja de este código
+const VERSION = 11;   // la app avisa si la planilla corre una versión más vieja de este código
 
 // Estructura de cada hoja: nombre → columnas
 const HOJAS = {
@@ -575,7 +575,9 @@ function bootstrap() {
     d.setUTCMonth(d.getUTCMonth() - k);
     const clave = aStr(d).slice(0, 7);
     meses[clave] = { mes: clave, ingresos: { PERSONAL: 0, NEGOCIO: 0 }, egresos: { PERSONAL: 0, NEGOCIO: 0 },
-                     pagosDeudas: 0, categorias: {}, cantidad: 0 };
+                     pagosDeudas: 0, categorias: {}, cantidad: 0,
+                     // Flujo de caja: plata que entró y salió de las cuentas (pagos de tarjeta y cuotas completas incluidos)
+                     caja: { entradas: { PERSONAL: 0, NEGOCIO: 0 }, salidas: { PERSONAL: 0, NEGOCIO: 0 }, categorias: {}, deudas: {} } };
   }
   const esTarjeta = {};
   deudas.forEach(d => { esTarjeta[d.id] = d.tipo === 'tarjeta'; });
@@ -589,6 +591,15 @@ function bootstrap() {
     const v = aArs(num(m.monto), m.moneda);
     const amb = m.ambito === 'NEGOCIO' ? 'NEGOCIO' : 'PERSONAL';
     const clave = String(m.fecha).slice(0, 7);
+    if (!m.tarjeta && meses[clave]) {
+      const C = meses[clave].caja, cat = m.categoria || '_sin';
+      if (m.tipo === 'ingreso') { C.entradas[amb] += v; C.categorias[cat] = redondear((C.categorias[cat] || 0) + v); }
+      else {
+        C.salidas[amb] += v;
+        if (m.deuda) C.deudas[m.deuda] = redondear((C.deudas[m.deuda] || 0) + v);
+        else C.categorias[cat] = redondear((C.categorias[cat] || 0) + v);
+      }
+    }
     if (m.tarjeta) {
       // Compra con tarjeta: el gasto se reparte una cuota por mes desde el mes de la compra
       const n = Math.max(1, num(m.cuotas) || 1);

@@ -258,7 +258,7 @@ let V = null;
 const F = { tipo: 'egreso', monto: '', categoria: '', cuenta: last.cuenta || '', cuenta_destino: '',
             monto_destino: '', ambito: 'PERSONAL', deuda: '', fecha: hoyLocal(), nota: '', todas: false, editId: '', cuotas: 1, total: '' };
 const FM = { tipo: 'todos', cuenta: '' };                     // filtro de movimientos
-const INF = { tipo: 'egreso', mes: '', modo: 'tendencia' };   // informes
+const INF = { vista: 'caja', tipo: 'egreso', mes: '', modo: 'tendencia' };   // informes: caja = plata que entró y salió
 
 /* =====================================================================
  *  ÍCONOS (trazos propios, 24×24)
@@ -599,7 +599,7 @@ function encolar(action, data) {
 
 /** Totales por mes. Usa los del servidor; si el backend es viejo, los calcula con los movimientos recientes. */
 function meses() {
-  if (V.meses && V.meses.length) return V.meses;
+  if (V.meses && V.meses.length) { if (!V.meses[0].caja) cajaLocal(V.meses); return V.meses; }
   const out = {};
   const base = fecha(hoyLocal());
   for (let k = 11; k >= 0; k--) {
@@ -626,7 +626,34 @@ function meses() {
     if (m.desglose) { const q = m.desglose, costo = q.interes + q.iva + q.cargos, bruto = q.capital + costo; if (costo > 0) sumar(M, amb, 'cat_intereses', v * costo / bruto); return; }
     sumar(M, amb, m.categoria || '_sin', v);
   });
-  return Object.values(out);
+  const lista = Object.values(out);
+  cajaLocal(lista);
+  return lista;
+}
+
+/** Flujo de caja calculado con los movimientos recientes (si la planilla no lo manda). */
+function cajaLocal(lista) {
+  const porMes = {};
+  lista.forEach(M => { M.caja = { entradas: { PERSONAL: 0, NEGOCIO: 0 }, salidas: { PERSONAL: 0, NEGOCIO: 0 }, categorias: {}, deudas: {} }; porMes[M.mes] = M.caja; });
+  V.movimientos.forEach(m => {
+    const C = porMes[String(m.fecha).slice(0, 7)];
+    if (!C || m.tarjeta || m.tipo === 'transferencia') return;
+    const v = aArs(m.monto, m.moneda), amb = m.ambito === 'NEGOCIO' ? 'NEGOCIO' : 'PERSONAL', cat = m.categoria || '_sin';
+    if (m.tipo === 'ingreso') { C.entradas[amb] += v; C.categorias[cat] = (C.categorias[cat] || 0) + v; return; }
+    C.salidas[amb] += v;
+    if (m.deuda) C.deudas[m.deuda] = (C.deudas[m.deuda] || 0) + v; else C.categorias[cat] = (C.categorias[cat] || 0) + v;
+  });
+}
+
+/** Totales de un mes según la vista elegida: flujo de caja o consumo. */
+function vistaMes(M, vista = INF.vista) {
+  const vacio = { PERSONAL: 0, NEGOCIO: 0 };
+  if (!M) return { ing: vacio, egr: vacio, cats: {}, deudas: {}, aDeudas: 0 };
+  if (vista === 'caja' && M.caja) {
+    const aDeudas = Object.values(M.caja.deudas).reduce((a, b) => a + b, 0);
+    return { ing: M.caja.entradas, egr: M.caja.salidas, cats: M.caja.categorias, deudas: M.caja.deudas, aDeudas };
+  }
+  return { ing: M.ingresos, egr: M.egresos, cats: M.categorias, deudas: {}, aDeudas: M.pagosDeudas || 0 };
 }
 
 /* =====================================================================
@@ -746,9 +773,9 @@ function rInicio() {
       ${estadoSync === 'error' ? `<div class="aviso">${tile('alert', COL.rojo, 'chico', 18)}<span>${esc(ultimoError)}</span></div>` : ''}`;
   }
   const D = V.dashboard;
-  const mesActual = meses().slice(-1)[0] || { ingresos: D.ingresos, egresos: D.egresos };
-  const ing = mesActual.ingresos.PERSONAL + mesActual.ingresos.NEGOCIO;
-  const egr = mesActual.egresos.PERSONAL + mesActual.egresos.NEGOCIO;
+  const caja = vistaMes(meses().slice(-1)[0], 'caja');
+  const ing = caja.ing.PERSONAL + caja.ing.NEGOCIO;
+  const egr = caja.egr.PERSONAL + caja.egr.NEGOCIO;
   const ctas = V.cuentas.filter(c => c.activa && !c.colchon);
   const disponible = ctas.reduce((a, c) => a + aArs(c.saldo, c.moneda), 0);
 
@@ -757,8 +784,8 @@ function rInicio() {
       <div class="lbl">Plata disponible</div>
       <div class="monto num">${fmtC(disponible)}</div>
       <div class="dos">
-        <div><div class="k"><span class="burbuja">${ic('inArrow', 13, 2.4)}</span>Ingresos del mes</div><div class="v num">${fmtC(ing)}</div></div>
-        <div><div class="k"><span class="burbuja">${ic('outArrow', 13, 2.4)}</span>Gastos del mes</div><div class="v num">${fmtC(egr)}</div></div>
+        <div><div class="k"><span class="burbuja">${ic('inArrow', 13, 2.4)}</span>Entró este mes</div><div class="v num">${fmtC(ing)}</div></div>
+        <div><div class="k"><span class="burbuja">${ic('outArrow', 13, 2.4)}</span>Salió este mes</div><div class="v num">${fmtC(egr)}</div></div>
       </div>
     </div>`;
 
@@ -1195,15 +1222,21 @@ function rInformes() {
   const lista = meses();
   if (!INF.mes || !lista.find(m => m.mes === INF.mes)) INF.mes = lista.length ? lista[lista.length - 1].mes : hoyLocal().slice(0, 7);
   const idx = lista.findIndex(m => m.mes === INF.mes);
-  const M = lista[idx] || { ingresos: { PERSONAL: 0, NEGOCIO: 0 }, egresos: { PERSONAL: 0, NEGOCIO: 0 }, pagosDeudas: 0, categorias: {} };
-  const ing = M.ingresos.PERSONAL + M.ingresos.NEGOCIO, egr = M.egresos.PERSONAL + M.egresos.NEGOCIO, bal = ing - egr;
+  const M = lista[idx];
+  const N = vistaMes(M), esCaja = INF.vista === 'caja';
+  const ing = N.ing.PERSONAL + N.ing.NEGOCIO, egr = N.egr.PERSONAL + N.egr.NEGOCIO, bal = ing - egr;
   const esGasto = INF.tipo === 'egreso';
   const esMesActual = INF.mes === hoyLocal().slice(0, 7);
   const dias = esMesActual ? fecha(hoyLocal()).getDate() : new Date(+INF.mes.slice(0, 4), +INF.mes.slice(5, 7), 0).getDate();
   const ahorro = ing > 0 ? bal / ing * 100 : 0;
 
   let h = `<div class="titulo-grande">Informes</div>
-    <div class="seg">${[['egreso', 'Gastos', COL.rojo], ['ingreso', 'Ingresos', COL.verde]].map(([k, t, c]) =>
+    <div class="seg" style="margin-bottom:8px">${[['caja', 'Plata que salió'], ['consumo', 'Consumo']].map(([k, t]) =>
+      `<button data-act="infVista" data-v="${k}" class="${INF.vista === k ? 'on' : ''}">${t}</button>`).join('')}</div>
+    <div class="muted" style="font-size:.82rem;margin:0 6px 10px">${esCaja
+      ? 'Todo lo que entró y salió de tus cuentas: pagos de tarjeta y cuotas completas incluidos. Las compras con tarjeta cuentan cuando pagás el resumen.'
+      : 'Lo que consumiste: compras con tarjeta repartidas por cuota y, de los préstamos, solo intereses, IVA y cargos.'}</div>
+    <div class="seg chico">${[['egreso', esCaja ? 'Salidas' : 'Gastos', COL.rojo], ['ingreso', esCaja ? 'Entradas' : 'Ingresos', COL.verde]].map(([k, t, c]) =>
       `<button data-act="infTipo" data-t="${k}" class="${INF.tipo === k ? 'on' : ''}"><i style="background:${c}"></i>${t}</button>`).join('')}</div>
     <div class="mes-nav">
       <button data-act="infMes" data-m="${idx > 0 ? lista[idx - 1].mes : ''}" ${idx > 0 ? '' : 'disabled'} aria-label="Mes anterior">${ic('left', 22)}</button>
@@ -1211,25 +1244,25 @@ function rInformes() {
       <button data-act="infMes" data-m="${idx < lista.length - 1 ? lista[idx + 1].mes : ''}" ${idx < lista.length - 1 ? '' : 'disabled'} aria-label="Mes siguiente">${ic('chev', 22)}</button>
     </div>
     <div class="hero" style="margin-top:12px">
-      <div class="lbl">Balance del mes</div>
+      <div class="lbl">${esCaja ? 'Entró menos salió' : 'Balance del mes'}</div>
       <div class="monto num">${bal < 0 ? '−' : ''}${fmtC(Math.abs(bal))}</div>
       <span class="pildora ${bal < 0 ? 'neg' : ''}"><i></i>${bal >= 0 ? 'Superávit' : 'Déficit'}</span>
-      <span class="pildora">${ic('briefcase', 14)}Negocio ${fmtCorto(M.ingresos.NEGOCIO - M.egresos.NEGOCIO)}</span>
+      <span class="pildora">${ic('briefcase', 14)}Negocio ${fmtCorto(N.ing.NEGOCIO - N.egr.NEGOCIO)}</span>
     </div>
     <div class="stats">
-      <div class="stat">${tile('card', COL.violeta)}<div class="v num">${fmtCorto(M.pagosDeudas || 0)}</div><div class="k">A deudas</div></div>
+      <div class="stat">${tile('card', COL.violeta)}<div class="v num">${fmtCorto(N.aDeudas)}</div><div class="k">A deudas</div></div>
       <div class="stat">${tile('percent', COL.verde)}<div class="v num">${ing > 0 ? Math.round(ahorro) + '%' : '—'}</div><div class="k">Ahorro</div></div>
-      <div class="stat">${tile('clock', COL.naranja)}<div class="v num">${fmtCorto(egr / dias)}</div><div class="k">Gasto por día</div></div>
+      <div class="stat">${tile('clock', COL.naranja)}<div class="v num">${fmtCorto(egr / dias)}</div><div class="k">${esCaja ? 'Salida' : 'Gasto'} por día</div></div>
     </div>`;
 
   // Analítica
-  h += `<div class="tarjeta"><div class="cab"><div style="flex:1"><h3>Analítica</h3><div class="muted" style="font-size:.84rem">${esGasto ? 'Gastos' : 'Ingresos'}</div></div>
+  h += `<div class="tarjeta"><div class="cab"><div style="flex:1"><h3>Analítica</h3><div class="muted" style="font-size:.84rem">${esGasto ? (esCaja ? 'Salidas' : 'Gastos') : (esCaja ? 'Entradas' : 'Ingresos')}</div></div>
     <div class="seg chico" style="flex:none">${[['tendencia', 'Tendencia'], ['categorias', 'Categorías']].map(([k, t]) =>
       `<button data-act="infModo" data-m="${k}" class="${INF.modo === k ? 'on' : ''}">${t}</button>`).join('')}</div></div>
     ${INF.modo === 'tendencia' ? graficoTendencia(lista, idx) : graficoCategorias(M)}</div>`;
 
   // Personal vs negocio
-  const p = esGasto ? M.egresos.PERSONAL : M.ingresos.PERSONAL, n = esGasto ? M.egresos.NEGOCIO : M.ingresos.NEGOCIO, t = (p + n) || 1;
+  const p = esGasto ? N.egr.PERSONAL : N.ing.PERSONAL, n = esGasto ? N.egr.NEGOCIO : N.ing.NEGOCIO, t = (p + n) || 1;
   h += `<div class="seccion"><h2>Personal y negocio</h2></div><div class="grupo">
     <div class="fila">${tile('user', COL.azul)}<span class="txt"><div class="t">Personal</div><div class="s"><span class="mini-barra" style="--c:${COL.azul}"><b style="width:${p / t * 100}%"></b></span>${Math.round(p / t * 100)}%</div></span><span class="der"><div class="v num">${fmtC(p)}</div></span></div>
     <div class="fila">${tile('briefcase', COL.naranja)}<span class="txt"><div class="t">Negocio</div><div class="s"><span class="mini-barra" style="--c:${COL.naranja}"><b style="width:${n / t * 100}%"></b></span>${Math.round(n / t * 100)}%</div></span><span class="der"><div class="v num">${fmtC(n)}</div></span></div></div>`;
@@ -1239,7 +1272,7 @@ function rInformes() {
 
 function graficoTendencia(lista, idx) {
   const desde = Math.max(0, idx - 5), datos = lista.slice(desde, idx + 1);
-  const val = m => INF.tipo === 'egreso' ? m.egresos.PERSONAL + m.egresos.NEGOCIO : m.ingresos.PERSONAL + m.ingresos.NEGOCIO;
+  const val = m => { const N = vistaMes(m); return INF.tipo === 'egreso' ? N.egr.PERSONAL + N.egr.NEGOCIO : N.ing.PERSONAL + N.ing.NEGOCIO; };
   const max = Math.max(1, ...datos.map(val));
   if (!datos.some(val)) return `<div class="vacio">${tile('bars', COL.gris)}<div>Sin datos para este período.</div></div>`;
   const W = 320, H = 170, bw = 34, paso = W / datos.length, col = INF.tipo === 'egreso' ? COL.rojo : COL.verde;
@@ -1255,21 +1288,30 @@ function graficoTendencia(lista, idx) {
 }
 
 function graficoCategorias(M) {
-  const tipo = INF.tipo;
+  const tipo = INF.tipo, N = vistaMes(M);
   const porTop = {};
-  Object.keys(M.categorias || {}).forEach(id => {
+  Object.keys(N.cats || {}).forEach(id => {
     const c = cat(id);
     if (id === '_sin' || !c || c.tipo !== tipo) return;
     const top = c.padre && cat(c.padre) ? c.padre : id;
-    porTop[top] = (porTop[top] || 0) + M.categorias[id];
+    porTop[top] = (porTop[top] || 0) + N.cats[id];
   });
-  const items = Object.keys(porTop).map(id => ({ id, v: porTop[id] })).filter(x => x.v > 0).sort((a, b) => b.v - a.v);
+  const items = Object.keys(porTop).map(id => ({ id, v: porTop[id] }));
+  // En la vista de caja, cada deuda pagada aparece como su propia porción
+  if (tipo === 'egreso') Object.keys(N.deudas || {}).forEach(id => items.push({ id, v: N.deudas[id], esDeuda: true }));
+  items.forEach(x => {
+    const d = x.esDeuda && deuda(x.id), c = !x.esDeuda && cat(x.id);
+    x.vis = x.esDeuda ? (d ? deudaVis(d) : ['flag', COL.rojo]) : catVis(x.id);
+    x.nombre = x.esDeuda ? `Pago ${d ? d.acreedor : 'de deuda'}` : (c ? c.nombre : '?');
+    x.pres = !x.esDeuda && tipo === 'egreso' && c && c.presupuesto;
+  });
+  items.splice(0, items.length, ...items.filter(x => x.v > 0).sort((a, b) => b.v - a.v));
   const total = items.reduce((a, x) => a + x.v, 0);
   if (!total) return `<div class="vacio">${tile('pie', COL.gris)}<div>Sin ${tipo === 'egreso' ? 'gastos' : 'ingresos'} en este mes.</div></div>`;
   const R = 62, C = 2 * Math.PI * R;
   let off = 0;
   const arcos = items.map(x => {
-    const len = x.v / total * C, col = catVis(x.id)[1];
+    const len = x.v / total * C, col = x.vis[1];
     const s = `<circle cx="80" cy="80" r="${R}" fill="none" stroke="${col}" stroke-width="20" stroke-dasharray="${Math.max(0, len - 2)} ${C}" stroke-dashoffset="${-off}" transform="rotate(-90 80 80)"/>`;
     off += len; return s;
   }).join('');
@@ -1277,11 +1319,11 @@ function graficoCategorias(M) {
     <text x="80" y="76" text-anchor="middle" font-size="11" font-weight="700" fill="#8a8f98">Total</text>
     <text x="80" y="95" text-anchor="middle" font-size="15" font-weight="800" fill="currentColor">${fmtCorto(total)}</text></svg></div>`;
   const filas = items.map(x => {
-    const [i, col] = catVis(x.id), c = cat(x.id), pres = tipo === 'egreso' && c && c.presupuesto;
-    const pct = pres ? x.v / c.presupuesto * 100 : x.v / total * 100;
-    const sub = pres ? `<span class="mini-barra" style="--c:${pct > 100 ? COL.rojo : col}"><b style="width:${Math.min(100, pct)}%"></b></span>${Math.round(pct)}% de ${fmtCorto(c.presupuesto)}`
+    const [i, col] = x.vis, pres = x.pres;
+    const pct = pres ? x.v / pres * 100 : x.v / total * 100;
+    const sub = pres ? `<span class="mini-barra" style="--c:${pct > 100 ? COL.rojo : col}"><b style="width:${Math.min(100, pct)}%"></b></span>${Math.round(pct)}% de ${fmtCorto(pres)}`
                      : `<span class="mini-barra" style="--c:${col}"><b style="width:${pct}%"></b></span>${Math.round(pct)}%`;
-    return `<div class="fila" style="padding-left:0;padding-right:0">${tile(i, col, 'chico', 18)}<span class="txt"><div class="t">${esc(c ? c.nombre : '?')}</div><div class="s">${sub}</div></span>
+    return `<div class="fila" style="padding-left:0;padding-right:0">${tile(i, col, 'chico', 18)}<span class="txt"><div class="t">${esc(x.nombre)}</div><div class="s">${sub}</div></span>
       <span class="der"><div class="v num ${pres && pct > 100 ? 'neg' : ''}">${fmtC(x.v)}</div></span></div>`;
   }).join('');
   return dona + `<div>${filas}</div>`;
@@ -1790,6 +1832,7 @@ const acciones = {
   },
   infTipo: d => { INF.tipo = d.t; render(); },
   infMes: d => { if (d.m) { INF.mes = d.m; render(); } },
+  infVista: d => { INF.vista = d.v; render(); },
   infModo: d => { INF.modo = d.m; render(); },
   conexionForm: () => conexionForm(),
   nombreForm: () => nombreForm(),
