@@ -757,7 +757,7 @@ function rInicio() {
   const meta = Number(V.config.meta_colchon) || 0, av = meta ? Math.min(1, colchon / meta) : 0;
   h += `<div class="seccion"><h2>Tus metas</h2></div><div class="grupo">
     <button class="fila" data-act="ir" data-v="deudas">${tile('flag', COL.rojo)}
-      <span class="txt"><div class="t">Salir de deudas</div><div class="s"><span class="mini-barra" style="--c:${COL.verde}"><b style="width:${(bajo * 100).toFixed(1)}%"></b></span>${bajo > 0 ? `bajó ${(bajo * 100).toFixed(1)}%` : 'punto de partida'}</div></span>
+      <span class="txt"><div class="t">Salir de deudas</div><div class="s"><span class="mini-barra" style="--c:${COL.verde}"><b style="width:${(bajo * 100).toFixed(1)}%"></b></span>${bajo > 0 ? `pagaste ${(bajo * 100).toFixed(1)}%` : 'sin pagos todavía'}</div></span>
       <span class="der"><div class="v num neg">${fmtC(total)}</div></span></button>
     <button class="fila" data-act="${V.cuentas.some(c => c.colchon) ? 'ir' : 'cuentaForm'}" data-v="informes">${tile('shield', COL.indigo)}
       <span class="txt"><div class="t">Colchón de emergencia</div><div class="s"><span class="mini-barra" style="--c:${COL.indigo}"><b style="width:${(av * 100).toFixed(1)}%"></b></span>${V.cuentas.some(c => c.colchon) ? `${(av * 100).toFixed(1)}% de ${fmtCorto(meta)}` : 'creá una cuenta colchón'}</div></span>
@@ -854,7 +854,7 @@ function rDeudas() {
       <div class="lbl">Deuda total</div>
       <div class="monto num">${fmtC(total)}</div>
       <div class="barra-h"><b style="width:${(bajo * 100).toFixed(1)}%"></b></div>
-      <div class="sub">${bajo > 0 ? `Bajaste ${(bajo * 100).toFixed(1)}% desde el máximo de ${fmtC(ref)}` : 'Cada pago que cargues mueve esta barra.'}</div>
+      <div class="sub">${bajo > 0 ? `Ya pagaste ${fmtC(ref - total)} de ${fmtC(ref)} (${(bajo * 100).toFixed(1)}%)` : 'Cada pago que cargues mueve esta barra.'}</div>
       ${conIntereses > total + 1 ? `<div class="sub" style="margin-top:4px">Sumando intereses, IVA y cargos que faltan de los préstamos: ≈ ${fmtC(conIntereses)}</div>` : ''}
       <div class="dos">
         <div><div class="k">Cuotas fijas por mes</div><div class="v num">${fmtC(cuotas)}</div></div>

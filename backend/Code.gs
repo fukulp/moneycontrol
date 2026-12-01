@@ -22,7 +22,7 @@
  */
 
 const TZ = 'America/Argentina/Buenos_Aires';
-const VERSION = 8;   // la app avisa si la planilla corre una versión más vieja de este código
+const VERSION = 9;   // la app avisa si la planilla corre una versión más vieja de este código
 
 // Estructura de cada hoja: nombre → columnas
 const HOJAS = {
@@ -541,6 +541,11 @@ function bootstrap() {
       proxCuota: redondear(proxCuota || 0), detalleCuota: detalle, totalAPagar: totalAPagar,
       interesesFuturos: totalAPagar ? redondear(totalAPagar - s) : '',
       pagadoCapital: redondear(info.capital), pagadoIntereses: redondear(info.intereses),
+      // Todo lo que bajó la deuda con pagos desde que se cargó (en préstamos con tasa, solo la parte de capital)
+      pagado: redondear(movs.filter(m => m.deuda === d.id && m.tipo === 'egreso').reduce((a, m) => {
+        const dg = info.pagos[m.id];
+        return a + (dg && esPrestamoConTasa(d) ? dg.capital : (num(m.monto_destino) || num(m.monto)));
+      }, 0)),
       tarjeta: resTj
     };
   });
@@ -630,7 +635,9 @@ function bootstrap() {
     .reduce((a, c) => a + aArs(c.saldo, c.moneda), 0);
   const deudaTotal = activas.reduce((a, d) => a + Math.max(0, d.saldoArs), 0);
   const deudaUsd = activas.filter(d => d.moneda === 'USD').reduce((a, d) => a + Math.max(0, d.saldo), 0);
-  const deudaRef = Math.max(deudaTotal, ...historial.map(h => num(h.deuda_total_ars)), 0);
+  // Progreso: lo pagado sobre lo pagado + lo que falta (incluye deudas ya canceladas)
+  const deudaPagada = deudasOut.reduce((a, d) => a + aArs(d.pagado || 0, d.moneda), 0);
+  const deudaRef = deudaTotal + deudaPagada;
 
   const limite = sumarDias(hoy, 7);
   const vencimientos = [];
@@ -694,6 +701,7 @@ function bootstrap() {
       deudaTotal: redondear(deudaTotal),
       deudaUsd: redondear(deudaUsd),
       deudaRef: redondear(deudaRef),
+      deudaPagada: redondear(deudaPagada),
       cuotasMensuales: redondear(activas.reduce((a, d) => a + aArs(d.proxCuota || 0, d.moneda), 0)),
       vencimientos: vencimientos
     }
