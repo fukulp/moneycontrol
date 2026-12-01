@@ -22,7 +22,7 @@
  */
 
 const TZ = 'America/Argentina/Buenos_Aires';
-const VERSION = 9;   // la app avisa si la planilla corre una versión más vieja de este código
+const VERSION = 10;   // la app avisa si la planilla corre una versión más vieja de este código
 
 // Estructura de cada hoja: nombre → columnas
 const HOJAS = {
@@ -508,7 +508,17 @@ function bootstrap() {
     const s = redondear(saldoDeuda(d, eventos, movs, planes, feriados, info));
     if (esPrestamoConTasa(d)) Object.keys(info.pagos).forEach(k => { desglosePagos[k] = info.pagos[k]; });
     const cuota = num(d.cuota);
-    const proxVto = d.vencimiento ? proximaFecha(d.vencimiento, hoy, feriados) : '';
+    // Vencimientos: si ya hay un pago entre el vencimiento anterior y el próximo, ese ya está pagado
+    const fechasPago = movs.filter(m => m.deuda === d.id && m.tipo === 'egreso').map(m => String(m.fecha));
+    let proxVto = d.vencimiento ? proximaFecha(d.vencimiento, hoy, feriados) : '';
+    let vtoPagado = '';
+    if (proxVto && d.tipo !== 'tarjeta') {
+      const anterior = sumarMesesRegla(d.vencimiento, proxVto, -1, feriados);
+      if (fechasPago.some(f => f > anterior && f <= proxVto)) {
+        vtoPagado = proxVto;
+        proxVto = sumarMesesRegla(d.vencimiento, proxVto, 1, feriados);
+      }
+    }
     const proxCierre = d.cierre ? proximaFecha(d.cierre, hoy, feriados) : '';
     let cuotasEst = '', finEst = '', proxCuota = cuota, detalle = null, totalAPagar = '';
     if (esPrestamoConTasa(d) && s > 0) {
@@ -527,7 +537,14 @@ function bootstrap() {
     if (d.tipo === 'tarjeta') {
       resTj = resumenTarjeta(d, planes, hoy, feriados);
       pCierre = resTj.periodos[0].cierre;
-      pVto = [resTj.anterior.vence, resTj.periodos[0].vence, resTj.periodos[1].vence].filter(f => f && f >= hoy)[0] || '';
+      // Un resumen está pagado si hay un pago después de su cierre y hasta su vencimiento
+      const cand = [resTj.anterior, resTj.periodos[0], resTj.periodos[1]].filter(p => p.vence && p.vence >= hoy);
+      const pendiente = cand.filter(p => {
+        const pagado = fechasPago.some(f => f > p.cierre && f <= p.vence);
+        if (pagado) vtoPagado = p.vence;
+        return !pagado;
+      })[0];
+      pVto = pendiente ? pendiente.vence : '';
     }
     return {
       id: d.id, tipo: d.tipo, acreedor: d.acreedor, moneda: d.moneda || 'ARS', icono: d.icono || '', color: d.color || '',
@@ -536,7 +553,7 @@ function bootstrap() {
       pago_minimo: num(d.pago_minimo), estado: d.estado || 'activa', notas: d.notas || '',
       fecha_alta: d.fecha_alta || '',
       saldo: s, saldoArs: redondear(aArs(s, d.moneda)),
-      proxVto: pVto, proxCierre: pCierre, cuotasEst: cuotasEst, finEst: finEst,
+      proxVto: pVto, vtoPagado: vtoPagado, proxCierre: pCierre, cuotasEst: cuotasEst, finEst: finEst,
       iva: d.iva === '' || d.iva === undefined ? '' : num(d.iva), cargos: num(d.cargos),
       proxCuota: redondear(proxCuota || 0), detalleCuota: detalle, totalAPagar: totalAPagar,
       interesesFuturos: totalAPagar ? redondear(totalAPagar - s) : '',
