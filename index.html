@@ -757,7 +757,8 @@ function avisoVersion() {
   if (!server || (server.version || 0) >= VERSION_BACKEND) return '';
   return `<div class="aviso" style="border:1.5px solid var(--rojo)">${tile('alert', COL.rojo, 'chico', 18)}
     <span><b>Tu planilla usa una versión vieja del código.</b> Los préstamos y las tarjetas se calculan mal hasta que la actualices:
-    pegá el Code.gs nuevo en Apps Script y andá a Implementar → Gestionar implementaciones → ✏ → Versión: Nueva → Implementar.</span></div>`;
+    pegá el Code.gs nuevo en Apps Script y andá a Implementar → Gestionar implementaciones → ✏ → Versión: Nueva → Implementar.
+    Si ya lo hiciste, revisá en ☰ → Conexión que la URL sea la de esa implementación. Abriendo esa URL en el navegador tiene que decir "version": ${VERSION_BACKEND}.</span></div>`;
 }
 function saludo() { const h = new Date().getHours(); return h < 12 ? 'Buenos días' : h < 20 ? 'Buenas tardes' : 'Buenas noches'; }
 

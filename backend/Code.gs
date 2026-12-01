@@ -207,7 +207,7 @@ function snapshotMensual() {
  * ============================================================ */
 
 function doGet() {
-  return json({ ok: true, app: 'Money Manager API', mensaje: 'La API funciona. Usá la app para conectarte.' });
+  return json({ ok: true, app: 'Money Manager API', version: VERSION, mensaje: 'La API funciona. Usá la app para conectarte.' });
 }
 
 /**
