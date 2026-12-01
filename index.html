@@ -191,6 +191,7 @@ details.mas{margin-top:14px} details.mas summary{font-weight:700;color:var(--tx2
 .campo{margin-bottom:12px}
 .campo label{display:block;font-size:.84rem;font-weight:700;color:var(--tx2);margin:0 4px 6px}
 .campo input,.campo select,.campo textarea{width:100%;font:inherit;color:var(--tx);background:var(--card);border:1.5px solid var(--sep);border-radius:13px;padding:12px}
+.campo input[type=date]{min-width:0;padding:10px}
 .campo input:focus,.campo select:focus,.campo textarea:focus{outline:0;border-color:var(--azul)}
 .campo.check label{display:flex;align-items:center;gap:10px;color:var(--tx);font-size:1rem;margin:0;background:var(--card);padding:12px;border-radius:13px}
 .campo.check input{width:22px;height:22px;accent-color:var(--azul)}
@@ -937,7 +938,8 @@ function bloquePlanes(d) {
          <div class="muted" style="font-size:.7rem;margin-top:4px">${MESES[fecha((p.vence || p.cierre).slice(0, 7) + '-01').getMonth()]}</div>
          <div class="num" style="font-size:.68rem;font-weight:700">${p.cuotas ? fmtCorto(p.cuotas) : ''}</div></div>`).join('')}</div>`;
   }
-  h += `<button class="boton" style="margin-top:12px;width:100%" data-act="planForm" data-deuda="${esc(d.id)}">${planes.some(p => p.origen === 'previa') ? 'Agregar otra' : 'Cargar'} cuota que ya venías pagando</button>`;
+  h += `<button class="boton" style="margin-top:12px;width:100%" data-act="cierresForm" data-id="${esc(d.id)}">Fechas de cierre y vencimiento</button>`;
+  h += `<button class="boton" style="margin-top:8px;width:100%" data-act="planForm" data-deuda="${esc(d.id)}">${planes.some(p => p.origen === 'previa') ? 'Agregar otra' : 'Cargar'} cuota que ya venías pagando</button>`;
   return h;
 }
 
@@ -1060,6 +1062,47 @@ function deudaForm(id) {
 function numTasa(s) { const n = Number(String(s ?? '').replace(',', '.')); return String(s ?? '').trim() === '' ? NaN : n; }
 function tieneTasa(v) { return numTasa(v.tasa) > 0; }
 
+/** Fechas reales de cierre y vencimiento de cada resumen. Las que no se tocan siguen la regla automática. */
+function cierresForm(id) {
+  const d = deuda(id), T = d.tarjeta;
+  if (!T) return toast('Sincronizá para ver los resúmenes de la tarjeta', true);
+  const lista = [T.anterior, ...T.periodos.slice(0, 6)].filter(Boolean);
+  const viejo = (server.version || 0) < 8;
+  const fila = p => {
+    const nombre = `Resumen que cierra en ${MESES_L[fecha(p.mes + '-01').getMonth()]}`;
+    return `<div class="tarjeta" style="margin-top:8px;padding:12px 14px">
+      <div style="font-weight:800;font-size:.92rem;margin-bottom:8px">${nombre} ${p === T.anterior ? '<span class="tag">Actual</span>' : ''}</div>
+      <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px">
+        <div class="campo" style="margin:0"><label for="ci-${p.mes}">Cierre ${p.cierreReal ? '<span class="tag">Real</span>' : ''}</label>
+          <input type="date" id="ci-${p.mes}" value="${esc(p.cierre)}"></div>
+        <div class="campo" style="margin:0"><label for="ve-${p.mes}">Vencimiento ${p.venceReal ? '<span class="tag">Real</span>' : ''}</label>
+          <input type="date" id="ve-${p.mes}" value="${esc(p.vence)}"></div>
+      </div></div>`;
+  };
+  abrirModal(`${cabHoja('Fechas de cierre y vencimiento', 'cerrar', d.acreedor)}
+    <div class="muted" style="font-size:.86rem;margin:-4px 4px 6px">Las fechas se calculan con la regla de la tarjeta${d.cierre ? ` (cierre ${esc(d.cierre)}, vencimiento ${esc(d.vencimiento)})` : ''}.
+      Si tu banco cambia alguna, corregila acá: la sacás del resumen («próximo cierre» y «próximo vencimiento») o del homebanking.</div>
+    ${viejo ? '<div class="aviso" style="margin:8px 0">Para que se guarden, actualizá el Code.gs a la versión 8.</div>' : ''}
+    ${lista.map(fila).join('')}
+    <div class="acciones"><button type="button" class="sec" data-act="cierresAuto" data-id="${esc(id)}">Volver a automáticas</button>
+      <button type="submit" class="pri">Guardar</button></div>`);
+  $('#modal-form').onsubmit = e => {
+    e.preventDefault();
+    const fechas = [];
+    for (const p of lista) {
+      const c = $('#ci-' + p.mes).value, v = $('#ve-' + p.mes).value;
+      const cambioC = c !== p.cierre || p.cierreReal, cambioV = v !== p.vence || p.venceReal;
+      if (!cambioC && !cambioV) continue;
+      if (c && v && v <= c) return toast('El vencimiento tiene que ser después del cierre', true);
+      fechas.push({ mes: p.mes, cierre: cambioC ? c : '', vence: cambioV ? v : '' });
+    }
+    cerrarModal();
+    if (!fechas.length) return;
+    encolar('cierres.save', { deuda: d.id, fechas });
+    toast('Fechas guardadas');
+  };
+}
+
 function eventoForm(id) {
   const d = deuda(id);
   abrirForm({
@@ -1074,13 +1117,21 @@ function eventoForm(id) {
         ayuda: conTasa(d) ? 'En saldo actual, poné el capital que figura en el homebanking. Los pagos se cargan con «Pagar».'
                           : 'En resumen o saldo actual, poné el saldo total de hoy. Los pagos se cargan con «Pagar».' },
       { k: 'pago_minimo', label: 'Pago mínimo del resumen', tipo: 'money', show: v => v.tipo === 'resumen' && d.tipo === 'tarjeta' },
+      { k: 'prox_cierre', label: 'Próximo cierre (opcional)', tipo: 'date', show: v => v.tipo === 'resumen' && d.tipo === 'tarjeta' },
+      { k: 'prox_vence', label: 'Próximo vencimiento (opcional)', tipo: 'date', show: v => v.tipo === 'resumen' && d.tipo === 'tarjeta',
+        ayuda: 'Vienen impresos en el resumen. Si los completás, la app usa esas fechas para el resumen que sigue.' },
       { k: 'fecha', label: 'Fecha', tipo: 'date' },
       { k: 'nota', label: 'Nota', tipo: 'text' }
     ],
     enviar: v => {
       const monto = parseMonto(v.monto);
       if (isNaN(monto) || (v.tipo !== 'ajuste' && monto < 0)) return 'Revisá el monto';
+      if (v.prox_cierre && v.prox_vence && v.prox_vence <= v.prox_cierre) return 'El próximo vencimiento tiene que ser después del próximo cierre';
       encolar('deuda.evento', { deuda: d.id, tipo: v.tipo, monto, pago_minimo: parseMonto(v.pago_minimo) || '', fecha: v.fecha, nota: v.nota });
+      if (v.tipo === 'resumen' && d.tipo === 'tarjeta' && (v.prox_cierre || v.prox_vence)) {
+        const mes = v.prox_cierre ? v.prox_cierre.slice(0, 7) : (d.tarjeta ? d.tarjeta.periodos[0].mes : '');
+        if (mes) encolar('cierres.save', { deuda: d.id, fechas: [{ mes, cierre: v.prox_cierre || '', vence: v.prox_vence || '' }] });
+      }
     }
   });
 }
@@ -1556,7 +1607,7 @@ function cabHoja(titulo, act = 'cerrar', sub = '') {
 }
 function abrirModal(html) {
   const form = $('#modal-form');
-  form.innerHTML = `<div class="agarre"></div>` + html; form.onsubmit = null; form.onchange = null;
+  form.innerHTML = `<div class="agarre"></div>` + html; form.onsubmit = null; form.onchange = null; form.oninput = null;
   const m = $('#modal'); if (!m.open) m.showModal(); m.scrollTop = 0;
 }
 function cerrarModal() { $('#modal').close(); }
@@ -1668,6 +1719,15 @@ const acciones = {
   deudaForm: d => deudaForm(d.id),
   cuotas: d => { F.cuotas = Number(d.n); if (F.cuotas === 1) F.total = ''; renderCarga(); },
   planForm: d => planForm(d.deuda, d.id),
+  cierresForm: d => cierresForm(d.id),
+  cierresAuto: d => {
+    const t = deuda(d.id), T = t.tarjeta;
+    const reales = [T.anterior, ...T.periodos].filter(p => p && (p.cierreReal || p.venceReal));
+    cerrarModal();
+    if (!reales.length) return toast('Ya están todas en automático');
+    encolar('cierres.save', { deuda: t.id, fechas: reales.map(p => ({ mes: p.mes, cierre: '', vence: '' })) });
+    toast('Fechas en automático');
+  },
   borrarPlan: d => confirmar('¿Borrar estas cuotas?', 'Borrar', () => encolar('plan.del', { id: d.id })),
   verPlan: d => { const m = V.movimientos.find(x => x.id === d.id); if (m) verMov(d.id); else toast('Esa compra ya no está entre los últimos movimientos', true); },
   eventoForm: d => eventoForm(d.id),

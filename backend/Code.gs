@@ -22,7 +22,7 @@
  */
 
 const TZ = 'America/Argentina/Buenos_Aires';
-const VERSION = 7;   // la app avisa si la planilla corre una versión más vieja de este código
+const VERSION = 8;   // la app avisa si la planilla corre una versión más vieja de este código
 
 // Estructura de cada hoja: nombre → columnas
 const HOJAS = {
@@ -39,6 +39,8 @@ const HOJAS = {
   // Cuotas que ya venías pagando antes de usar la app. fecha_primera = mes (aaaa-mm) del cierre en que entra la próxima cuota
   TarjetaCuotas:  ['id', 'deuda', 'descripcion', 'monto_cuota', 'cuotas_totales', 'cuota_actual', 'fecha_primera', 'categoria', 'creado'],
   HistorialDeuda: ['mes', 'deuda_total_ars', 'deuda_total_usd', 'tipo_cambio', 'creado'],
+  // Fechas reales de un resumen de tarjeta (tienen prioridad sobre la regla). mes = aaaa-mm del cierre
+  Cierres:        ['id', 'deuda', 'mes', 'cierre', 'vence', 'creado'],
   Log:            ['op_id', 'accion', 'creado']   // operaciones ya procesadas (evita duplicados)
 };
 
@@ -168,6 +170,13 @@ function completarEncabezados(sh, cols) {
 
 /** Ajustes de versiones nuevas sobre planillas ya creadas. */
 function migrar() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  Object.keys(HOJAS).forEach(n => {   // hojas nuevas de versiones posteriores
+    if (ss.getSheetByName(n)) return;
+    const sh = ss.insertSheet(n);
+    sh.getRange(1, 1, 1, HOJAS[n].length).setValues([HOJAS[n]]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+  });
   ['Cuentas', 'Categorias', 'Deudas', 'Movimientos', 'TarjetaCuotas'].forEach(n => completarEncabezados(hoja(n), HOJAS[n]));
   if (!buscar('Categorias', 'cat_intereses')) {
     appendRow('Categorias', { id: 'cat_intereses', nombre: 'Intereses y comisiones', padre: '', tipo: 'egreso', ambito: 'PERSONAL', presupuesto: '', activa: true });
@@ -287,6 +296,23 @@ function aplicarOp(op) {
       };
       if (!(campos.monto_cuota > 0)) throw new Error('El monto de la cuota tiene que ser mayor a cero');
       guardar('TarjetaCuotas', d, op.id, campos, { creado: creado });
+      return;
+    }
+
+    case 'cierres.save': {
+      // fechas: [{ mes, cierre, vence }]. Vacías = volver a la regla automática
+      const tj = buscar('Deudas', d.deuda);
+      if (!tj || tj.tipo !== 'tarjeta') throw new Error('Tarjeta inexistente');
+      (d.fechas || []).forEach(f => {
+        const cierre = validarFecha(f.cierre), vence = validarFecha(f.vence);
+        const mes = /^\d{4}-\d{2}$/.test(String(f.mes)) ? String(f.mes) : (cierre ? cierre.slice(0, 7) : '');
+        if (!mes) return;
+        if (cierre && vence && vence <= cierre) throw new Error('El vencimiento tiene que ser después del cierre');
+        const fila = readTable('Cierres').filter(r => r.deuda === tj.id && String(r.mes) === mes)[0];
+        if (!cierre && !vence) { if (fila) borrarFila('Cierres', fila.id); return; }
+        if (fila) actualizarFila('Cierres', fila.id, { cierre: cierre, vence: vence });
+        else appendRow('Cierres', { id: Utilities.getUuid(), deuda: tj.id, mes: mes, cierre: cierre, vence: vence, creado: creado });
+      });
       return;
     }
 
@@ -442,6 +468,12 @@ function bootstrap() {
   const eventos = readTable('DeudaEventos');
   const historial = readTable('HistorialDeuda');
   const planesPrevios = readTable('TarjetaCuotas');
+  // Fechas reales cargadas por resumen: quedan dentro de cada tarjeta
+  const cierresReales = readTable('Cierres');
+  deudas.forEach(d => {
+    d._cierres = {};
+    cierresReales.filter(c => c.deuda === d.id).forEach(c => { d._cierres[String(c.mes)] = { cierre: c.cierre || '', vence: c.vence || '' }; });
+  });
   const catNom = {};
   categorias.forEach(c => { catNom[c.id] = c.nombre; });
 
@@ -491,6 +523,12 @@ function bootstrap() {
       cuotasEst = Math.ceil(s / cuota - 1e-9);
       if (proxVto) finEst = sumarMesesRegla(d.vencimiento, proxVto, cuotasEst - 1, feriados);
     }
+    let resTj = null, pVto = proxVto, pCierre = proxCierre;
+    if (d.tipo === 'tarjeta') {
+      resTj = resumenTarjeta(d, planes, hoy, feriados);
+      pCierre = resTj.periodos[0].cierre;
+      pVto = [resTj.anterior.vence, resTj.periodos[0].vence, resTj.periodos[1].vence].filter(f => f && f >= hoy)[0] || '';
+    }
     return {
       id: d.id, tipo: d.tipo, acreedor: d.acreedor, moneda: d.moneda || 'ARS', icono: d.icono || '', color: d.color || '',
       saldo_inicial: num(d.saldo_inicial), cuota: cuota, cuotas_restantes: num(d.cuotas_restantes),
@@ -498,12 +536,12 @@ function bootstrap() {
       pago_minimo: num(d.pago_minimo), estado: d.estado || 'activa', notas: d.notas || '',
       fecha_alta: d.fecha_alta || '',
       saldo: s, saldoArs: redondear(aArs(s, d.moneda)),
-      proxVto: proxVto, proxCierre: proxCierre, cuotasEst: cuotasEst, finEst: finEst,
+      proxVto: pVto, proxCierre: pCierre, cuotasEst: cuotasEst, finEst: finEst,
       iva: d.iva === '' || d.iva === undefined ? '' : num(d.iva), cargos: num(d.cargos),
       proxCuota: redondear(proxCuota || 0), detalleCuota: detalle, totalAPagar: totalAPagar,
       interesesFuturos: totalAPagar ? redondear(totalAPagar - s) : '',
       pagadoCapital: redondear(info.capital), pagadoIntereses: redondear(info.intereses),
-      tarjeta: d.tipo === 'tarjeta' ? resumenTarjeta(d, planes, hoy, feriados) : null
+      tarjeta: resTj
     };
   });
   const activas = deudasOut.filter(d => d.estado === 'activa');
@@ -734,6 +772,8 @@ function mesMas(ym, k) {
   return aStr(d).slice(0, 7);
 }
 function fechaCierre(d, ym, feriados) {
+  const real = d._cierres && d._cierres[ym];
+  if (real && real.cierre) return real.cierre;
   const p = ym.split('-').map(Number);
   return (d.cierre && fechaRegla(d.cierre, p[0], p[1] - 1, feriados)) || aStr(new Date(Date.UTC(p[0], p[1], 0)));
 }
@@ -749,6 +789,8 @@ function ultimoMesCerrado(d, fecha, feriados) {
 }
 /** Vencimiento del resumen que cierra en el mes ym (el primero después del cierre). */
 function vencimientoDeCierre(d, ym, feriados) {
+  const real = d._cierres && d._cierres[ym];
+  if (real && real.vence) return real.vence;
   if (!d.vencimiento) return '';
   return proximaFecha(d.vencimiento, sumarDias(fechaCierre(d, ym, feriados), 1), feriados);
 }
@@ -777,7 +819,9 @@ function resumenTarjeta(d, planes, hoy, feriados) {
   const periodos = [];
   for (let k = 0; k < 7; k++) {
     const ym = mesMas(abierto, k);
-    periodos.push({ mes: ym, cierre: fechaCierre(d, ym, feriados), vence: vencimientoDeCierre(d, ym, feriados), cuotas: 0 });
+    const real = (d._cierres || {})[ym] || {};
+    periodos.push({ mes: ym, cierre: fechaCierre(d, ym, feriados), vence: vencimientoDeCierre(d, ym, feriados), cuotas: 0,
+                    cierreReal: !!real.cierre, venceReal: !!real.vence });
   }
   let aVencer = 0;
   const activos = [];
@@ -800,7 +844,9 @@ function resumenTarjeta(d, planes, hoy, feriados) {
     }
   });
   periodos.forEach(p => { p.cuotas = redondear(p.cuotas); });
-  return { abierto: abierto, proxCierreMonto: periodos[0].cuotas, aVencer: redondear(aVencer), periodos: periodos, planes: activos };
+  const ym0 = mesMas(abierto, -1), real0 = (d._cierres || {})[ym0] || {};
+  const anterior = { mes: ym0, cierre: fechaCierre(d, ym0, feriados), vence: vencimientoDeCierre(d, ym0, feriados), cierreReal: !!real0.cierre, venceReal: !!real0.vence };
+  return { anterior: anterior, abierto: abierto, proxCierreMonto: periodos[0].cuotas, aVencer: redondear(aVencer), periodos: periodos, planes: activos };
 }
 
 function esPrestamoConTasa(d) { return d.tipo === 'prestamo' && num(d.tasa) > 0; }
