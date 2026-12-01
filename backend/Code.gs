@@ -22,7 +22,7 @@
  */
 
 const TZ = 'America/Argentina/Buenos_Aires';
-const VERSION = 12;   // la app avisa si la planilla corre una versión más vieja de este código
+const VERSION = 13;   // la app avisa si la planilla corre una versión más vieja de este código
 
 // Estructura de cada hoja: nombre → columnas
 const HOJAS = {
@@ -31,7 +31,7 @@ const HOJAS = {
   Categorias:     ['id', 'nombre', 'padre', 'tipo', 'ambito', 'presupuesto', 'activa', 'icono', 'color'],
   Movimientos:    ['id', 'fecha', 'tipo', 'monto', 'moneda', 'cuenta', 'cuenta_destino', 'monto_destino',
                    'categoria', 'ambito', 'deuda', 'nota', 'creado',
-                   'tarjeta', 'cuotas', 'sub'],   // sub: a quién o a qué corresponde dentro del ámbito (ej. Fuku, Atocha)   // compra con tarjeta: id de la tarjeta (deuda) y cantidad de cuotas
+                   'tarjeta', 'cuotas', 'sub', 'titulo', 'hora'],   // sub: a quién o a qué corresponde dentro del ámbito (ej. Fuku, Atocha)   // compra con tarjeta: id de la tarjeta (deuda) y cantidad de cuotas
   Deudas:         ['id', 'tipo', 'acreedor', 'moneda', 'saldo_inicial', 'fecha_alta', 'cuota', 'cuotas_restantes',
                    'vencimiento', 'cierre', 'tasa', 'pago_minimo', 'estado', 'notas', 'creado',
                    'iva', 'cargos', 'icono', 'color'],   // iva: % sobre intereses (préstamos) · cargos: seguro y otros fijos por mes
@@ -420,7 +420,8 @@ function armarMovimiento(d) {
       fecha: validarFecha(d.fecha) || hoyStr(), tipo: 'egreso', monto: monto, moneda: tj.moneda || 'ARS',
       cuenta: '', cuenta_destino: '', monto_destino: '', categoria: d.categoria || '',
       ambito: d.ambito === 'NEGOCIO' ? 'NEGOCIO' : 'PERSONAL', deuda: '', nota: String(d.nota || '').slice(0, 300),
-      tarjeta: tj.id, cuotas: Math.max(1, Math.min(60, Math.round(num(d.cuotas) || 1))), sub: limpiarSub(d.sub)
+      tarjeta: tj.id, cuotas: Math.max(1, Math.min(60, Math.round(num(d.cuotas) || 1))), sub: limpiarSub(d.sub),
+      titulo: String(d.titulo || '').slice(0, 80), hora: validarHora(d.hora) ? "'" + validarHora(d.hora) : ''   /* el apóstrofo evita que Sheets la convierta en fecha */
     };
   }
   const cuenta = buscar('Cuentas', d.cuenta);
@@ -443,10 +444,16 @@ function armarMovimiento(d) {
     ambito: d.ambito === 'NEGOCIO' ? 'NEGOCIO' : 'PERSONAL',
     deuda: d.tipo === 'egreso' ? (d.deuda || '') : '',
     nota: String(d.nota || '').slice(0, 300),
-    tarjeta: '', cuotas: '', sub: d.tipo === 'transferencia' ? '' : limpiarSub(d.sub)
+    tarjeta: '', cuotas: '', sub: d.tipo === 'transferencia' ? '' : limpiarSub(d.sub),
+    titulo: String(d.titulo || '').slice(0, 80), hora: validarHora(d.hora) ? "'" + validarHora(d.hora) : ''
   };
 }
 
+/** Sheets puede devolver la hora como fecha; se normaliza a HH:MM. */
+function horaTexto(v) {
+  if (v instanceof Date) return Utilities.formatDate(v, TZ, 'HH:mm');
+  return validarHora(String(v || '').replace(/^'/, ''));
+}
 function limpiarSub(v) { return /^[a-z0-9_-]{1,30}$/i.test(String(v || '')) ? String(v) : ''; }
 function limpiarIcono(v) { return /^[a-zA-Z]{1,20}$/.test(String(v || '')) ? String(v) : ''; }
 function limpiarColor(v) { return /^#[0-9a-fA-F]{6}$/.test(String(v || '')) ? String(v) : ''; }
@@ -710,12 +717,12 @@ function bootstrap() {
 
   // --- Últimos movimientos ---
   const recientes = movs.slice().sort((a, b) =>
-    String(b.fecha).localeCompare(String(a.fecha)) || tsNum(b.creado) - tsNum(a.creado)
+    String(b.fecha).localeCompare(String(a.fecha)) || String(b.hora || '').localeCompare(String(a.hora || '')) || tsNum(b.creado) - tsNum(a.creado)
   ).slice(0, 200).map(m => ({
     id: m.id, fecha: m.fecha, tipo: m.tipo, monto: num(m.monto), moneda: m.moneda,
     cuenta: m.cuenta, cuenta_destino: m.cuenta_destino, monto_destino: num(m.monto_destino),
     categoria: m.categoria, ambito: m.ambito, deuda: m.deuda, nota: m.nota,
-    tarjeta: m.tarjeta || '', cuotas: num(m.cuotas) || '', sub: m.sub || '', desglose: desglosePagos[m.id] || null
+    tarjeta: m.tarjeta || '', cuotas: num(m.cuotas) || '', sub: m.sub || '', titulo: m.titulo || '', hora: horaTexto(m.hora), desglose: desglosePagos[m.id] || null
   }));
 
   return {
@@ -943,6 +950,7 @@ function hoyStr() { return Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd'); }
 function aFecha(s) { const p = String(s).split('-').map(Number); return new Date(Date.UTC(p[0], p[1] - 1, p[2])); }
 function aStr(d) { return d.toISOString().slice(0, 10); }
 function sumarDias(s, n) { const d = aFecha(s); d.setUTCDate(d.getUTCDate() + n); return aStr(d); }
+function validarHora(s) { return /^([01]\d|2[0-3]):[0-5]\d$/.test(String(s || '')) ? String(s) : ''; }
 function validarFecha(s) { return /^\d{4}-\d{2}-\d{2}$/.test(String(s || '')) ? String(s) : ''; }
 
 function listaFeriados(cfg) {

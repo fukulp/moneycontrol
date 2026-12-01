@@ -256,7 +256,7 @@ let V = null;
 
 // Estado de cada pantalla
 const F = { tipo: 'egreso', monto: '', categoria: '', cuenta: last.cuenta || '', cuenta_destino: '',
-            monto_destino: '', ambito: 'PERSONAL', deuda: '', fecha: hoyLocal(), nota: '', todas: false, editId: '', cuotas: 1, total: '', sub: '' };
+            monto_destino: '', ambito: 'PERSONAL', deuda: '', fecha: hoyLocal(), nota: '', todas: false, editId: '', cuotas: 1, total: '', sub: '', titulo: '', hora: '' };
 const FM = { tipo: 'todos', cuenta: '', sub: '' };      // sub: '' todos, id, o '_none' (sin asignar)                     // filtro de movimientos
 const INF = { vista: 'caja', tipo: 'egreso', mes: '', modo: 'tendencia' };   // informes: caja = plata que entró y salió
 
@@ -406,6 +406,7 @@ const PALABRAS = [[/super|almac|verdu|carnic/, 'cart'], [/comid|resto|bar\b|caf/
 /* =====================================================================
  *  UTILIDADES
  * ===================================================================== */
+function horaLocal() { const d = new Date(); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; }
 function hoyLocal() { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); }
 function uid() { return crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2); }
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
@@ -774,15 +775,16 @@ function filaMov(m) {
     titulo = `${c ? c.nombre : '?'} → ${dc ? dc.nombre : '?'}`; t = tile('swap', COL.gris);
   } else {
     const [i, col] = catVis(m.categoria);
-    titulo = catNombre(m.categoria);
-    if (m.deuda && deuda(m.deuda)) titulo += ' · ' + deuda(m.deuda).acreedor;
+    titulo = m.titulo || catNombre(m.categoria);
+    if (!m.titulo && m.deuda && deuda(m.deuda)) titulo += ' · ' + deuda(m.deuda).acreedor;
     signo = m.tipo === 'ingreso' ? '+' : '−'; cls = m.tipo === 'ingreso' ? 'pos' : '';
     t = tile(i, col);
   }
   const tj = m.tarjeta && deuda(m.tarjeta);
   const medio = tj ? tj.acreedor + (m.cuotas > 1 ? `, ${m.cuotas} cuotas` : '') : c ? c.nombre : '';
   const parteCapital = m.desglose ? `${fmtC(m.desglose.capital, m.moneda)} a capital` : '';
-  const sub = m.tipo === 'transferencia' ? 'Transferencia' : [medio, parteCapital, m.nota].filter(Boolean).join(' – ');
+  const sub = [m.hora, m.tipo === 'transferencia' ? 'Transferencia' : '', m.titulo && m.tipo !== 'transferencia' ? catNombre(m.categoria) : '',
+               m.tipo === 'transferencia' ? '' : medio, parteCapital, m.nota].filter(Boolean).join(' – ');
   return `<button class="fila" data-act="verMov" data-id="${esc(m.id)}">${t}
     <span class="txt"><div class="t">${m._pend ? '<span class="pend" title="Sin enviar">●</span> ' : ''}${esc(titulo)}</div><div class="s">${esc(sub)}</div></span>
     <span class="der"><div class="v num ${cls}">${signo}${fmtC(m.monto, m.moneda)}</div>${tagSub(m)}</span></button>`;
@@ -932,7 +934,7 @@ function filaClasificar(m) {
   const [i, col] = catVis(m.categoria);
   const tj = m.tarjeta && deuda(m.tarjeta), c = cuenta(m.cuenta);
   return `<div class="fila" style="flex-wrap:wrap">${tile(i, col)}
-    <span class="txt"><div class="t">${esc(catNombre(m.categoria))}${m.nota ? ' – ' + esc(m.nota) : ''}</div>
+    <span class="txt"><div class="t">${esc(m.titulo || catNombre(m.categoria))}${m.nota ? ' – ' + esc(m.nota) : ''}</div>
       <div class="s">${fmtFecha(m.fecha)}, ${esc(tj ? tj.acreedor : c ? c.nombre : '')}</div></span>
     <span class="der"><div class="v num ${m.tipo === 'ingreso' ? 'pos' : ''}">${m.tipo === 'ingreso' ? '+' : '−'}${fmtC(m.monto, m.moneda)}</div></span>
     <div class="carril" style="width:100%;padding-left:55px;margin-top:2px">${subambitos().slice().sort((a, b) => (b.ambito === m.ambito) - (a.ambito === m.ambito)).map(x =>
@@ -946,7 +948,7 @@ function asignarSub(id, subId) {
   if (!m || !x) return;
   const pend = queue.find(o => o.id === id && o.action === 'mov.add');
   if (pend) { pend.data.sub = x.id; pend.data.ambito = x.ambito; save(LS.queue, queue); render(); return; }
-  const campos = ['tipo', 'monto', 'cuenta', 'cuenta_destino', 'monto_destino', 'categoria', 'deuda', 'nota', 'fecha', 'tarjeta', 'cuotas'];
+  const campos = ['tipo', 'monto', 'cuenta', 'cuenta_destino', 'monto_destino', 'categoria', 'deuda', 'nota', 'fecha', 'tarjeta', 'cuotas', 'titulo', 'hora'];
   const data = { id };
   campos.forEach(k => { if (m[k] !== undefined && m[k] !== null && m[k] !== '') data[k] = m[k]; });
   data.ambito = x.ambito; data.sub = x.id;
@@ -958,7 +960,7 @@ function verMov(id) {
   const c = cuenta(m.cuenta);
   const [i, col] = m.tipo === 'transferencia' ? ['swap', COL.gris] : catVis(m.categoria);
   const filas = [
-    ['Fecha', fmtFecha(m.fecha)],
+    ['Fecha', fmtFecha(m.fecha) + (m.hora ? ', ' + m.hora : '')],
     m.tarjeta ? ['Tarjeta', (deuda(m.tarjeta) || {}).acreedor] : ['Cuenta', c ? c.nombre : '?'],
     m.tarjeta && m.cuotas > 1 ? ['Cuotas', `${m.cuotas} de ${fmtC(m.monto / m.cuotas, m.moneda)}`] : null,
     m.cuenta_destino ? ['Hacia', (cuenta(m.cuenta_destino) || {}).nombre] : null,
@@ -975,6 +977,7 @@ function verMov(id) {
   ].filter(Boolean);
   abrirModal(`${cabHoja('')}
     <div style="text-align:center;margin:-6px 0 18px"><span class="tile" style="--c:${col};margin:0 auto 10px;width:56px;height:56px;border-radius:18px">${ic(i, 26)}</span>
+      ${m.titulo ? `<div style="font-weight:800;font-size:1.15rem">${esc(m.titulo)}</div>` : ''}
       <div class="muted" style="font-weight:700">${{ egreso: 'Gasto', ingreso: 'Ingreso', transferencia: 'Transferencia' }[m.tipo]}</div>
       <div class="num" style="font-size:2.2rem;font-weight:800;letter-spacing:-.03em">${m.tipo === 'ingreso' ? '+' : m.tipo === 'egreso' ? '−' : ''}${fmt(m.monto, m.moneda)}</div></div>
     <div class="grupo">${filas.map(f => `<div class="fila" style="min-height:50px"><span class="txt muted" style="font-weight:600">${f[0]}</span><span class="der" style="font-weight:700;max-width:65%;white-space:normal">${esc(f[1])}</span></div>`).join('')}</div>
@@ -1583,7 +1586,7 @@ function catForm(id, tipo) {
 function abrirCarga() {
   if (!V.cuentas.length) { conexionForm(); return; }
   if (!F.editId && F.fecha !== hoyLocal() && !F.nota && !F.monto) F.fecha = hoyLocal();
-  if (!F.editId) ajustarSub();
+  if (!F.editId) { ajustarSub(); if (!F.hora) F.hora = horaLocal(); }
   renderCarga();
   const d = $('#carga');
   if (!d.open) d.showModal();
@@ -1609,7 +1612,9 @@ function renderCarga() {
       `<button data-act="tipo" data-t="${t}" class="${F.tipo === t ? 'on' : ''}"><i style="background:${nombres[t][1]}"></i>${nombres[t][0]}</button>`).join('')}</div>
     <div class="monto-in"><span class="mon">${cta.moneda === 'USD' ? 'US$' : '$'}</span>
       <input id="f-monto" data-f="monto" inputmode="decimal" autocomplete="off" placeholder="0" enterkeyhint="done" value="${esc(F.monto)}" aria-label="Monto"></div>
-    <div id="f-prev" class="prev num"></div>`;
+    <div id="f-prev" class="prev num"></div>
+    <div class="campo" style="margin:4px 0 0"><input id="f-titulo" data-f="titulo" autocomplete="off" maxlength="80"
+      placeholder="Título (opcional), ej: Uber, Coto, Factura de luz" value="${esc(F.titulo)}" aria-label="Título"></div>`;
 
   if (F.tipo !== 'transferencia') {
     const delTipo = V.categorias.filter(c => c.activa && c.tipo === F.tipo);
@@ -1661,8 +1666,11 @@ function renderCarga() {
     if (de && conTasa(de)) h += `<div id="f-desg">${previaPago(de)}</div>`;
   }
 
-  h += `<details class="mas" ${F.fecha !== hoyLocal() || F.nota ? 'open' : ''}><summary>Fecha y nota</summary>
-      <div class="campo" style="margin-top:10px"><label for="f-fecha">Fecha</label><input id="f-fecha" data-f="fecha" type="date" value="${esc(F.fecha)}"></div>
+  h += `<details class="mas" ${F.fecha !== hoyLocal() || F.nota ? 'open' : ''}><summary>Fecha, hora y nota</summary>
+      <div style="display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:10px;margin-top:10px">
+        <div class="campo"><label for="f-fecha">Fecha</label><input id="f-fecha" data-f="fecha" type="date" value="${esc(F.fecha)}"></div>
+        <div class="campo"><label for="f-hora">Hora</label><input id="f-hora" data-f="hora" type="time" value="${esc(F.hora)}"></div>
+      </div>
       <div class="campo"><label for="f-nota">Nota</label><input id="f-nota" data-f="nota" autocomplete="off" placeholder="Opcional" value="${esc(F.nota)}"></div>
     </details>
     <div style="margin-top:18px"><button class="boton-ancho" data-act="guardarMov">${F.editId ? 'Guardar cambios' : 'Guardar'}</button></div>`;
@@ -1748,11 +1756,11 @@ function guardarMov() {
     const n = Math.max(1, Math.round(Number(F.cuotas) || 1)), total = parseMonto(F.total) || monto;
     if (total < monto) return toast('El total con recargo no puede ser menor al monto', true);
     const dt = { tipo: 'egreso', monto: total, cuenta: '', tarjeta: tj.id, cuotas: n, categoria: F.categoria, ambito: F.ambito, sub: F.sub,
-                 fecha: F.fecha || hoyLocal(), nota: F.nota.trim() };
+                 fecha: F.fecha || hoyLocal(), nota: F.nota.trim(), titulo: F.titulo.trim(), hora: F.hora };
     return finalizarCarga(dt);
   }
   const c = cuenta(F.cuenta);
-  const d = { tipo: F.tipo, monto, cuenta: F.cuenta, fecha: F.fecha || hoyLocal(), nota: F.nota.trim() };
+  const d = { tipo: F.tipo, monto, cuenta: F.cuenta, fecha: F.fecha || hoyLocal(), nota: F.nota.trim(), titulo: F.titulo.trim(), hora: F.hora };
   const conv = a => { const md = parseMonto(F.monto_destino) || convertir(monto, c.moneda, a); return md > 0 ? redondear(md) : NaN; };
   if (F.tipo === 'transferencia') {
     const dc = cuenta(F.cuenta_destino);
@@ -1791,7 +1799,7 @@ function finalizarCarga(d) {
 }
 
 function limpiarCarga() {
-  Object.assign(F, { monto: '', categoria: '', deuda: '', monto_destino: '', nota: '', fecha: hoyLocal(), todas: false, ambito: 'PERSONAL', editId: '', cuotas: 1, total: '', sub: '' });
+  Object.assign(F, { monto: '', categoria: '', deuda: '', monto_destino: '', nota: '', fecha: hoyLocal(), todas: false, ambito: 'PERSONAL', editId: '', cuotas: 1, total: '', sub: '', titulo: '', hora: '' });
   F.sub = (last.sub || {}).PERSONAL || '';
   if (esTarjetaSel()) F.cuenta = last.cuenta && !String(last.cuenta).startsWith(TJ) ? last.cuenta : '';
 }
@@ -1800,7 +1808,7 @@ function editarMov(id) {
   const m = V.movimientos.find(x => x.id === id); if (!m) return;
   Object.assign(F, {
     editId: id, tipo: m.tipo, monto: fmtNum(m.monto), categoria: m.categoria || '', cuenta: m.tarjeta ? TJ + m.tarjeta : m.cuenta,
-    cuotas: m.cuotas || 1, total: '', sub: m.sub || '',
+    cuotas: m.cuotas || 1, total: '', sub: m.sub || '', titulo: m.titulo || '', hora: m.hora || '',
     cuenta_destino: m.cuenta_destino || '', monto_destino: m.monto_destino ? fmtNum(m.monto_destino) : '',
     ambito: m.ambito === 'NEGOCIO' ? 'NEGOCIO' : 'PERSONAL', deuda: m.deuda || '', fecha: m.fecha, nota: m.nota || '',
     todas: false
