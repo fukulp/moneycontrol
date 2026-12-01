@@ -418,6 +418,17 @@ function deudaVis(d) { return { tarjeta: ['card', COL.rojo], prestamo: ['bank', 
 const tc = () => Number(V.config.tipo_cambio) || 0;
 const aArs = (monto, mon) => mon === 'USD' ? monto * tc() : monto;
 function convertir(monto, de, a) { if (de === a) return monto; if (!tc()) return NaN; return de === 'USD' ? monto * tc() : monto / tc(); }
+/* ---------- Préstamos: sistema francés con IVA sobre intereses ---------- */
+function ivaDe(d) { return d.iva === '' || d.iva == null ? 21 : Number(d.iva); }
+function conTasa(d) { return d.tipo === 'prestamo' && Number(d.tasa) > 0; }
+/** Cuota pura (capital + interés) para un capital, TNA % y cantidad de cuotas. */
+function cuotaPura(capital, tna, n) { const i = tna / 1200; return i > 0 ? capital * i / (1 - Math.pow(1 + i, -n)) : capital / n; }
+/** Lo que baja el capital con un pago: pago − interés − IVA del interés − cargos. */
+function aplicarPago(capital, pago, d) {
+  if (!conTasa(d)) return capital - pago;
+  const interes = capital * d.tasa / 1200, iva = interes * ivaDe(d) / 100;
+  return Math.max(0, capital - (pago - interes - iva - (Number(d.cargos) || 0)));
+}
 const TIPOS_DEUDA = { tarjeta: 'Tarjeta', prestamo: 'Préstamo', personal: 'Personal' };
 
 /* =====================================================================
@@ -440,7 +451,7 @@ function aplicarLocal(v, op) {
       v.movimientos.unshift(Object.assign({}, d, { id: op.id, moneda: c.moneda, _pend: true }));
       c.saldo += d.tipo === 'ingreso' ? d.monto : -d.monto;
       if (d.tipo === 'transferencia') { const dc = buscar(v.cuentas, d.cuenta_destino); if (dc) dc.saldo += d.monto_destino || d.monto; }
-      if (d.deuda) { const de = buscar(v.deudas, d.deuda); if (de) { de.saldo -= d.monto_destino || d.monto; de._pend = true; } }
+      if (d.deuda) { const de = buscar(v.deudas, d.deuda); if (de) { de.saldo = aplicarPago(de.saldo, d.monto_destino || d.monto, de); de._pend = true; } }
       break;
     }
     case 'mov.del': v.movimientos = v.movimientos.filter(m => m.id !== d.id); break;
@@ -733,7 +744,7 @@ function rDeudas() {
   const activas = V.deudas.filter(d => d.estado === 'activa');
   const canceladas = V.deudas.filter(d => d.estado !== 'activa');
   const total = activas.reduce((a, d) => a + Math.max(0, aArs(d.saldo, d.moneda)), 0);
-  const cuotas = activas.reduce((a, d) => a + aArs(d.cuota || 0, d.moneda), 0);
+  const cuotas = activas.reduce((a, d) => a + aArs((conTasa(d) ? d.proxCuota : d.cuota) || 0, d.moneda), 0);
   const ref = (V.dashboard || {}).deudaRef || 0, bajo = ref > 0 ? Math.max(0, 1 - total / ref) : 0;
 
   let h = `<div class="titulo-grande">Deudas</div>
@@ -762,14 +773,20 @@ function cardDeuda(d) {
   if (d.proxVto) filas.push(['Vence', `${fmtFecha(d.proxVto)}, ${enDias(d.proxVto)}`, diasHasta(d.proxVto) <= 3]);
   if (d.proxCierre) filas.push(['Cierra', fmtFecha(d.proxCierre)]);
   if (d.tipo === 'tarjeta' && d.pago_minimo) filas.push(['Pago mínimo', fmtC(d.pago_minimo, d.moneda)]);
-  if (d.cuota) filas.push(['Cuota', fmtC(d.cuota, d.moneda)]);
+  if (conTasa(d) && d.detalleCuota) {
+    const q = d.detalleCuota;
+    filas.push(['Próxima cuota', `≈ ${fmtC(d.proxCuota, d.moneda)}`]);
+    filas.push(['', `<span class="muted" style="font-weight:600;font-size:.82rem">pura ${fmtC(q.pura, d.moneda)} + IVA ${fmtC(q.iva, d.moneda)}${q.cargos ? ' + cargos ' + fmtC(q.cargos, d.moneda) : ''}</span>`]);
+  } else if (d.cuota) filas.push(['Cuota', fmtC(d.cuota, d.moneda)]);
   if (d.cuotasEst) filas.push(['Faltan', `≈ ${d.cuotasEst} cuota${d.cuotasEst > 1 ? 's' : ''}`]);
   if (d.finEst) filas.push(['Terminás', `≈ ${fmtMesAnio(d.finEst, true)}`]);
+  if (d.totalAPagar) filas.push(['Total a pagar', `≈ ${fmtC(d.totalAPagar, d.moneda)}`]);
   return `<div class="tarjeta">
     <div class="cab">${tile(i, col)}
-      <div style="flex:1;min-width:0"><div style="font-weight:800;font-size:1.05rem">${esc(d.acreedor)}</div><div class="muted" style="font-size:.84rem">${TIPOS_DEUDA[d.tipo] || d.tipo}${d.estado !== 'activa' ? ', cancelada' : ''}</div></div>
+      <div style="flex:1;min-width:0"><div style="font-weight:800;font-size:1.05rem">${esc(d.acreedor)}</div><div class="muted" style="font-size:.84rem">${TIPOS_DEUDA[d.tipo] || d.tipo}${conTasa(d) ? `, TNA ${fmtNum(d.tasa)}%` : ''}${d.estado !== 'activa' ? ', cancelada' : ''}</div></div>
       <div style="text-align:right"><div class="num" style="font-weight:800;font-size:1.15rem">${d._pend ? `<span class="pend">●</span> ` : ''}${fmtC(d.saldo, d.moneda)}</div>
-      ${d.moneda === 'USD' && tc() ? `<div class="muted num" style="font-size:.8rem">≈ ${fmtC(d.saldo * tc())}</div>` : ''}</div></div>
+      ${d.moneda === 'USD' && tc() ? `<div class="muted num" style="font-size:.8rem">≈ ${fmtC(d.saldo * tc())}</div>` : ''}
+      ${conTasa(d) ? '<div class="muted" style="font-size:.78rem">de capital</div>' : ''}</div></div>
     ${filas.length ? `<div style="margin-top:12px;display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:.9rem">${filas.map(f =>
       `<span class="muted">${f[0]}</span><span class="num" style="font-weight:700;${f[2] ? 'color:var(--rojo)' : ''}">${f[1]}</span>`).join('')}</div>` : ''}
     ${d.notas ? `<div class="muted" style="font-size:.85rem;margin-top:8px">${esc(d.notas)}</div>` : ''}
@@ -782,7 +799,7 @@ function cardDeuda(d) {
 
 function pagar(id) {
   const d = deuda(id);
-  const sugerido = d.tipo === 'tarjeta' ? (d.pago_minimo || d.cuota) : d.cuota;
+  const sugerido = d.tipo === 'tarjeta' ? (d.pago_minimo || d.cuota) : conTasa(d) ? d.proxCuota : d.cuota;
   Object.assign(F, { tipo: 'egreso', categoria: 'cat_deudas', deuda: id, ambito: 'PERSONAL', monto: sugerido ? fmtNum(sugerido) : '', monto_destino: '' });
   const c = V.cuentas.find(x => x.id === F.cuenta);
   if (c && c.moneda !== d.moneda) {
@@ -796,23 +813,35 @@ function deudaForm(id) {
   const d = id ? deuda(id) : null;
   abrirForm({
     titulo: d ? 'Editar deuda' : 'Nueva deuda',
-    valores: d || { tipo: 'prestamo', moneda: 'ARS' },
+    valores: d ? Object.assign({}, d, { iva: d.iva === '' ? 21 : d.iva }) : { tipo: 'prestamo', moneda: 'ARS', iva: 21 },
+    alCambiar: v => {
+      const el = $('#fx-prev-cuota'); if (!el) return;
+      const C = parseMonto(v.saldo_inicial), t = numTasa(v.tasa), n = Number(v.cuotas_restantes), iva = numTasa(v.iva), carg = parseMonto(v.cargos) || 0;
+      if (!(C > 0 && t > 0 && n > 0)) { el.innerHTML = '<span>Completá capital, TNA y cuotas que faltan para ver la cuota.</span>'; return; }
+      const pura = cuotaPura(C, t, n), int1 = C * t / 1200, ivaM = int1 * (isNaN(iva) ? 21 : iva) / 100;
+      el.innerHTML = `<span>Próxima cuota ≈ <b class="num">${fmtC(pura + ivaM + carg)}</b><br><span class="muted" style="font-size:.82rem">pura ${fmtC(pura)} + IVA ${fmtC(ivaM)}${carg ? ' + cargos ' + fmtC(carg) : ''}. Compará con tu homebanking.</span></span>`;
+    },
     campos: [
       { k: 'tipo', label: 'Tipo', tipo: 'select', opts: [['tarjeta', 'Tarjeta de crédito'], ['prestamo', 'Préstamo'], ['personal', 'Deuda con una persona']] },
       { k: 'acreedor', label: 'Acreedor (banco, tarjeta o persona)', tipo: 'text' },
       { k: 'moneda', label: 'Moneda', tipo: 'select', opts: [['ARS', 'Pesos'], ['USD', 'Dólares']] },
-      { k: 'cuota', label: 'Cuota mensual', tipo: 'money', show: v => v.tipo !== 'tarjeta', ayuda: 'Opcional en deudas con personas.' },
+      { k: 'saldo_inicial', label: 'Saldo que debés hoy', tipo: 'money',
+        etiqueta: v => v.tipo === 'prestamo' && tieneTasa(v) ? 'Capital que debés hoy' : v.tipo === 'tarjeta' ? 'Total del último resumen' : d ? 'Saldo inicial' : 'Saldo que debés hoy',
+        ayuda: d ? 'Para corregir el saldo actual usá «Actualizar saldo».' : '' },
+      { k: 'tasa', label: 'TNA % (tasa nominal anual)', tipo: 'number', show: v => v.tipo === 'prestamo',
+        ayuda: 'Está en el detalle del préstamo en el homebanking. Con la tasa, la app calcula el IVA de cada cuota.' },
       { k: 'cuotas_restantes', label: 'Cuotas que faltan', tipo: 'number', show: v => v.tipo === 'prestamo' },
-      { k: 'saldo_inicial', label: d ? 'Saldo inicial' : 'Saldo total que falta pagar hoy', tipo: 'money',
-        ayuda: d ? 'Para corregir el saldo actual usá «Actualizar saldo».'
-                 : 'Tarjeta: el total del último resumen. Préstamo en cuotas fijas: cuota × cuotas que faltan.' },
-      { k: '_calc', tipo: 'html', show: v => v.tipo === 'prestamo',
+      { k: 'iva', label: 'IVA sobre los intereses (%)', tipo: 'number', show: v => v.tipo === 'prestamo' && tieneTasa(v) },
+      { k: 'cargos', label: 'Seguro y otros cargos por cuota (opcional)', tipo: 'money', show: v => v.tipo === 'prestamo' && tieneTasa(v) },
+      { k: '_cuota', tipo: 'html', show: v => v.tipo === 'prestamo' && tieneTasa(v), html: '<div class="aviso" id="fx-prev-cuota" style="margin:0"></div>' },
+      { k: 'cuota', label: 'Cuota mensual', tipo: 'money', show: v => v.tipo === 'personal' || (v.tipo === 'prestamo' && !tieneTasa(v)),
+        ayuda: 'Opcional en deudas con personas.' },
+      { k: '_calc', tipo: 'html', show: v => v.tipo === 'prestamo' && !tieneTasa(v),
         html: '<button type="button" class="boton" data-act="calcSaldo">Calcular saldo con la cuota y las cuotas que faltan</button>' },
       { k: 'pago_minimo', label: 'Pago mínimo del último resumen', tipo: 'money', show: v => v.tipo === 'tarjeta' },
       { k: 'vencimiento', label: 'Vencimiento', tipo: 'text', placeholder: 'ej: 10, 2-habil o 3-jue',
         ayuda: 'Un número es ese día de cada mes. «2-habil» es el 2º día hábil. «3-jue» es el 3er jueves. Vacío: sin fecha.' },
       { k: 'cierre', label: 'Cierre de la tarjeta', tipo: 'text', placeholder: 'ej: 3-jue', show: v => v.tipo === 'tarjeta' },
-      { k: 'tasa', label: 'Tasa anual (TNA %, opcional)', tipo: 'number', show: v => v.tipo !== 'personal' },
       { k: 'notas', label: 'Notas', tipo: 'textarea' },
       { k: 'estado', label: 'Estado', tipo: 'select', opts: [['activa', 'Activa'], ['cancelada', 'Cancelada']], show: () => !!d }
     ],
@@ -822,9 +851,15 @@ function deudaForm(id) {
         saldo_inicial: parseMonto(v.saldo_inicial), cuota: parseMonto(v.cuota) || '',
         cuotas_restantes: Number(v.cuotas_restantes) || '', pago_minimo: parseMonto(v.pago_minimo) || '',
         vencimiento: v.vencimiento.trim().toLowerCase(), cierre: v.cierre.trim().toLowerCase(),
-        tasa: Number(String(v.tasa).replace(',', '.')) || '', notas: v.notas, estado: v.estado || 'activa'
+        tasa: v.tipo === 'prestamo' ? (numTasa(v.tasa) || '') : '', notas: v.notas, estado: v.estado || 'activa',
+        iva: v.tipo === 'prestamo' && tieneTasa(v) ? (isNaN(numTasa(v.iva)) ? 21 : numTasa(v.iva)) : '',
+        cargos: v.tipo === 'prestamo' && tieneTasa(v) ? (parseMonto(v.cargos) || '') : ''
       };
       if (v.tipo === 'tarjeta') { data.cuota = ''; data.cuotas_restantes = ''; }
+      if (v.tipo === 'prestamo' && data.tasa) {
+        if (!(data.cuotas_restantes > 0)) return 'Completá cuántas cuotas faltan';
+        data.cuota = redondear(cuotaPura(data.saldo_inicial, data.tasa, data.cuotas_restantes));   // se guarda la cuota pura
+      }
       if (!data.acreedor) return 'Falta el acreedor';
       if (!(data.saldo_inicial >= 0)) return 'Revisá el saldo';
       const regla = /^(\d{1,2}|\d-habil|\d-(lun|mar|mie|jue|vie|sab|dom))?$/;
@@ -835,6 +870,9 @@ function deudaForm(id) {
     }
   });
 }
+
+function numTasa(s) { const n = Number(String(s ?? '').replace(',', '.')); return String(s ?? '').trim() === '' ? NaN : n; }
+function tieneTasa(v) { return numTasa(v.tasa) > 0; }
 
 function eventoForm(id) {
   const d = deuda(id);
@@ -847,7 +885,8 @@ function eventoForm(id) {
         ['resumen', d.tipo === 'tarjeta' ? 'Llegó un resumen nuevo' : 'Informar el saldo actual'],
         ['interes', 'Interés o cargo (suma)'], ['consumo', 'Consumo nuevo (suma)'], ['ajuste', 'Ajuste (+ suma, − resta)']] },
       { k: 'monto', label: 'Monto (' + d.moneda + ')', tipo: 'money',
-        ayuda: 'En resumen o saldo actual, poné el saldo total de hoy. Los pagos se cargan con «Pagar».' },
+        ayuda: conTasa(d) ? 'En saldo actual, poné el capital que figura en el homebanking. Los pagos se cargan con «Pagar».'
+                          : 'En resumen o saldo actual, poné el saldo total de hoy. Los pagos se cargan con «Pagar».' },
       { k: 'pago_minimo', label: 'Pago mínimo del resumen', tipo: 'money', show: v => v.tipo === 'resumen' && d.tipo === 'tarjeta' },
       { k: 'fecha', label: 'Fecha', tipo: 'date' },
       { k: 'nota', label: 'Nota', tipo: 'text' }
@@ -1228,7 +1267,7 @@ function abrirModal(html) {
 function cerrarModal() { $('#modal').close(); }
 
 /** Formulario genérico. campos: [{ k, label, tipo, opts, ayuda, show(valores) }] */
-function abrirForm({ titulo, subtitulo, campos, valores = {}, enviar, boton = 'Guardar', silencioso }) {
+function abrirForm({ titulo, subtitulo, campos, valores = {}, enviar, boton = 'Guardar', silencioso, alCambiar }) {
   const campoHtml = c => {
     const v = valores[c.k], id = 'fx-' + c.k;
     let input;
@@ -1253,8 +1292,15 @@ function abrirForm({ titulo, subtitulo, campos, valores = {}, enviar, boton = 'G
   abrirModal(`${cabHoja(titulo, 'cerrar', subtitulo)}${campos.map(campoHtml).join('')}
     <div class="acciones"><button type="submit" class="pri">${esc(boton)}</button></div>`);
   const form = $('#modal-form');
-  const visibilidad = () => { const v = leer(); campos.forEach(c => { if (c.show) form.querySelector(`[data-campo="${c.k}"]`).hidden = !c.show(v); }); };
-  form.onchange = visibilidad; visibilidad();
+  const visibilidad = () => {
+    const v = leer();
+    campos.forEach(c => {
+      if (c.show) form.querySelector(`[data-campo="${c.k}"]`).hidden = !c.show(v);
+      if (c.etiqueta) { const l = form.querySelector(`label[for="fx-${c.k}"]`); if (l) l.textContent = c.etiqueta(v); }
+    });
+    if (alCambiar) alCambiar(v);
+  };
+  form.onchange = visibilidad; form.oninput = visibilidad; visibilidad();
   form.onsubmit = e => {
     e.preventDefault();
     const err = enviar(leer());

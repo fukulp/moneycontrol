@@ -31,7 +31,8 @@ const HOJAS = {
   Movimientos:    ['id', 'fecha', 'tipo', 'monto', 'moneda', 'cuenta', 'cuenta_destino', 'monto_destino',
                    'categoria', 'ambito', 'deuda', 'nota', 'creado'],
   Deudas:         ['id', 'tipo', 'acreedor', 'moneda', 'saldo_inicial', 'fecha_alta', 'cuota', 'cuotas_restantes',
-                   'vencimiento', 'cierre', 'tasa', 'pago_minimo', 'estado', 'notas', 'creado'],
+                   'vencimiento', 'cierre', 'tasa', 'pago_minimo', 'estado', 'notas', 'creado',
+                   'iva', 'cargos'],   // iva: % sobre intereses (préstamos) · cargos: seguro y otros fijos por mes
   DeudaEventos:   ['id', 'deuda', 'fecha', 'tipo', 'monto', 'nota', 'creado'],
   TarjetaCuotas:  ['id', 'deuda', 'descripcion', 'monto_cuota', 'cuotas_totales', 'cuota_actual', 'fecha_primera'],
   HistorialDeuda: ['mes', 'deuda_total_ars', 'deuda_total_usd', 'tipo_cambio', 'creado'],
@@ -103,6 +104,7 @@ function setup() {
   Object.keys(HOJAS).forEach(nombre => {
     let sh = ss.getSheetByName(nombre);
     if (!sh) sh = ss.insertSheet(nombre);
+    completarEncabezados(sh, HOJAS[nombre]);
     if (sh.getLastRow() === 0) {
       const cols = HOJAS[nombre];
       sh.getRange(1, 1, 1, cols.length).setValues([cols]).setFontWeight('bold');
@@ -148,6 +150,15 @@ function setup() {
   ScriptApp.newTrigger('snapshotMensual').timeBased().onMonthDay(1).atHour(6).create();
 
   Logger.log('Setup listo. Tu token es: ' + props.getProperty('TOKEN'));
+}
+
+/** Agrega al encabezado las columnas nuevas de versiones posteriores (no toca los datos). */
+function completarEncabezados(sh, cols) {
+  if (sh.getLastRow() === 0) return;
+  const ancho = Math.max(sh.getLastColumn(), 1);
+  const actual = sh.getRange(1, 1, 1, ancho).getValues()[0];
+  if (actual.length >= cols.length && cols.every((c, i) => actual[i] === c)) return;
+  sh.getRange(1, 1, 1, cols.length).setValues([cols]).setFontWeight('bold');
 }
 
 /** Muestra el token en el registro de ejecución. */
@@ -202,6 +213,7 @@ function doPost(e) {
   const lock = LockService.getScriptLock();
   lock.waitLock(25000);
   try {
+    completarEncabezados(hoja('Deudas'), HOJAS.Deudas);
     const hechos = [];
     const errores = [];
     const procesados = new Set(readTable('Log').map(r => String(r.op_id)));
@@ -308,6 +320,8 @@ function aplicarOp(op) {
         cierre: String(d.cierre || '').trim(),
         tasa: num(d.tasa) || '',
         pago_minimo: num(d.pago_minimo) || '',
+        iva: d.iva === '' || d.iva === undefined ? '' : num(d.iva),
+        cargos: num(d.cargos) || '',
         estado: d.estado === 'cancelada' ? 'cancelada' : 'activa',
         notas: String(d.notas || '')
       }, { fecha_alta: hoyStr(), creado: creado });
@@ -394,8 +408,16 @@ function bootstrap() {
     const cuota = num(d.cuota);
     const proxVto = d.vencimiento ? proximaFecha(d.vencimiento, hoy, feriados) : '';
     const proxCierre = d.cierre ? proximaFecha(d.cierre, hoy, feriados) : '';
-    let cuotasEst = '', finEst = '';
-    if (cuota > 0 && s > 0) {
+    let cuotasEst = '', finEst = '', proxCuota = cuota, detalle = null, totalAPagar = '';
+    if (esPrestamoConTasa(d) && s > 0) {
+      // Sistema francés: cuota pura fija + IVA sobre el interés (que baja mes a mes) + cargos
+      const plan = cronograma(s, d);
+      cuotasEst = plan.cuotas.length;
+      detalle = plan.cuotas[0];
+      proxCuota = detalle ? detalle.total : cuota;
+      totalAPagar = redondear(plan.total);
+      if (proxVto && cuotasEst) finEst = sumarMesesRegla(d.vencimiento, proxVto, cuotasEst - 1, feriados);
+    } else if (cuota > 0 && s > 0) {
       cuotasEst = Math.ceil(s / cuota - 1e-9);
       if (proxVto) finEst = sumarMesesRegla(d.vencimiento, proxVto, cuotasEst - 1, feriados);
     }
@@ -406,7 +428,9 @@ function bootstrap() {
       pago_minimo: num(d.pago_minimo), estado: d.estado || 'activa', notas: d.notas || '',
       fecha_alta: d.fecha_alta || '',
       saldo: s, saldoArs: redondear(aArs(s, d.moneda)),
-      proxVto: proxVto, proxCierre: proxCierre, cuotasEst: cuotasEst, finEst: finEst
+      proxVto: proxVto, proxCierre: proxCierre, cuotasEst: cuotasEst, finEst: finEst,
+      iva: d.iva === '' || d.iva === undefined ? '' : num(d.iva), cargos: num(d.cargos),
+      proxCuota: redondear(proxCuota || 0), detalleCuota: detalle, totalAPagar: totalAPagar
     };
   });
   const activas = deudasOut.filter(d => d.estado === 'activa');
@@ -464,7 +488,7 @@ function bootstrap() {
     if (d.proxVto && d.proxVto <= limite) {
       vencimientos.push({
         deuda: d.id, fecha: d.proxVto, acreedor: d.acreedor, que: 'Vencimiento',
-        monto: d.tipo === 'tarjeta' ? (d.pago_minimo || d.cuota) : d.cuota, moneda: d.moneda
+        monto: d.tipo === 'tarjeta' ? (d.pago_minimo || d.cuota) : d.proxCuota, moneda: d.moneda
       });
     }
     if (d.proxCierre && d.proxCierre <= limite) {
@@ -517,7 +541,7 @@ function bootstrap() {
       deudaTotal: redondear(deudaTotal),
       deudaUsd: redondear(deudaUsd),
       deudaRef: redondear(deudaRef),
-      cuotasMensuales: redondear(activas.reduce((a, d) => a + aArs(d.cuota || 0, d.moneda), 0)),
+      cuotasMensuales: redondear(activas.reduce((a, d) => a + aArs(d.proxCuota || 0, d.moneda), 0)),
       vencimientos: vencimientos
     }
   };
@@ -536,16 +560,61 @@ function saldoDeuda(d, eventos, movs) {
   evs.forEach(e => {
     if (e.tipo === 'resumen') { base = num(e.monto); baseTs = tsNum(e.creado); }
   });
-  let s = base;
-  evs.forEach(e => {
-    if (e.tipo !== 'resumen' && tsNum(e.creado) > baseTs) s += num(e.monto);
-  });
+  // Eventos y pagos posteriores, en orden cronológico
+  const pasos = [];
+  evs.forEach(e => { if (e.tipo !== 'resumen' && tsNum(e.creado) > baseTs) pasos.push({ ts: tsNum(e.creado), suma: num(e.monto) }); });
   movs.forEach(m => {
     if (m.deuda === d.id && m.tipo === 'egreso' && tsNum(m.creado) > baseTs) {
-      s -= num(m.monto_destino) || num(m.monto);   // monto_destino = lo aplicado en la moneda de la deuda
+      pasos.push({ ts: tsNum(m.creado), pago: num(m.monto_destino) || num(m.monto) });   // monto_destino = lo aplicado en la moneda de la deuda
     }
   });
+  pasos.sort((a, b) => a.ts - b.ts);
+  let s = base;
+  pasos.forEach(p => {
+    if (p.suma !== undefined) s += p.suma;
+    else s = aplicarPago(s, p.pago, d);
+  });
   return s;
+}
+
+/* ============================================================
+ *  PRÉSTAMOS (sistema francés con IVA sobre intereses)
+ *   tasa  = TNA %. Interés del mes = capital × TNA / 12
+ *   iva   = % de IVA sobre el interés (21 por defecto)
+ *   cargos= seguro y otros cargos fijos por cuota
+ *   cuota = cuota pura (capital + interés), fija
+ * ============================================================ */
+
+function esPrestamoConTasa(d) { return d.tipo === 'prestamo' && num(d.tasa) > 0; }
+function ivaDe(d) { return d.iva === '' || d.iva === undefined || d.iva === null ? 21 : num(d.iva); }
+
+/** Un pago baja el capital en lo que sobra después de interés, IVA y cargos. */
+function aplicarPago(capital, pago, d) {
+  if (!esPrestamoConTasa(d)) return capital - pago;
+  const interes = capital * num(d.tasa) / 1200;
+  const iva = interes * ivaDe(d) / 100;
+  return Math.max(0, capital - (pago - interes - iva - num(d.cargos)));
+}
+
+/** Cuotas que faltan, desde el capital actual. */
+function cronograma(capital, d) {
+  const i = num(d.tasa) / 1200, pIva = ivaDe(d) / 100, cargos = num(d.cargos);
+  let pura = num(d.cuota);
+  if (!(pura > capital * i)) {   // sin cuota cargada (o insuficiente): la calcula con las cuotas que faltan
+    const n = num(d.cuotas_restantes) || 12;
+    pura = capital * i / (1 - Math.pow(1 + i, -n));
+  }
+  const cuotas = [];
+  let c = capital, total = 0;
+  while (c > 0.5 && cuotas.length < 600) {
+    const interes = c * i;
+    const amort = Math.min(c, pura - interes);
+    const iva = interes * pIva;
+    const tot = amort + interes + iva + cargos;
+    cuotas.push({ pura: redondear(amort + interes), interes: redondear(interes), iva: redondear(iva), cargos: cargos, total: redondear(tot), capital: redondear(amort) });
+    total += tot; c -= amort;
+  }
+  return { cuotas: cuotas, total: total };
 }
 
 /* ============================================================

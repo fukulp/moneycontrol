@@ -33,7 +33,8 @@ También podés subir la carpeta a tu propio hosting, siempre que tenga **https*
 ## Cómo cargar las deudas
 - **Tarjeta:** saldo = total del último resumen, pago mínimo, vencimiento `2-habil`, cierre `3-jue`.
   Cuando llega un resumen nuevo: **Actualizar saldo → Llegó un resumen nuevo**.
-- **Préstamo:** cuota y cuotas que faltan → botón **Calcular saldo**. En vencimiento poné el día del mes, por ejemplo `10`.
+- **Préstamo:** cargá el **capital que debés**, la **TNA**, las **cuotas que faltan**, el IVA sobre intereses (21% por defecto) y el seguro si lo hay. La app calcula cada cuota por sistema francés: la cuota pura es fija y el IVA baja mes a mes junto con el interés. Cada pago descuenta del capital solo la parte que no es interés, IVA ni cargos. Si la app se desfasa del homebanking, usá **Actualizar saldo → Informar el saldo actual** con el capital que figura ahí.
+  Sin TNA, el préstamo funciona como antes: cuota fija y botón **Calcular saldo**.
 - **Personal:** saldo y moneda. Cuota y vencimiento son opcionales.
 - **Pagos:** desde Deudas → **Pagar**, o en Cargar con la categoría *Pago de deudas*. Si pagás en pesos una deuda en dólares, la app convierte con tu tipo de cambio y podés corregir el monto.
 
