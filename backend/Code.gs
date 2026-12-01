@@ -461,9 +461,12 @@ function bootstrap() {
   }));
 
   // --- Deudas ---
+  const desglosePagos = {};   // id de movimiento → { capital, interes, iva, cargos }
   const deudasOut = deudas.map(d => {
     const planes = d.tipo === 'tarjeta' ? planesTarjeta(d, movs, planesPrevios, feriados, catNom) : [];
-    const s = redondear(saldoDeuda(d, eventos, movs, planes, feriados));
+    const info = { pagos: {}, capital: 0, intereses: 0 };
+    const s = redondear(saldoDeuda(d, eventos, movs, planes, feriados, info));
+    if (esPrestamoConTasa(d)) Object.keys(info.pagos).forEach(k => { desglosePagos[k] = info.pagos[k]; });
     const cuota = num(d.cuota);
     const proxVto = d.vencimiento ? proximaFecha(d.vencimiento, hoy, feriados) : '';
     const proxCierre = d.cierre ? proximaFecha(d.cierre, hoy, feriados) : '';
@@ -490,6 +493,8 @@ function bootstrap() {
       proxVto: proxVto, proxCierre: proxCierre, cuotasEst: cuotasEst, finEst: finEst,
       iva: d.iva === '' || d.iva === undefined ? '' : num(d.iva), cargos: num(d.cargos),
       proxCuota: redondear(proxCuota || 0), detalleCuota: detalle, totalAPagar: totalAPagar,
+      interesesFuturos: totalAPagar ? redondear(totalAPagar - s) : '',
+      pagadoCapital: redondear(info.capital), pagadoIntereses: redondear(info.intereses),
       tarjeta: d.tipo === 'tarjeta' ? resumenTarjeta(d, planes, hoy, feriados) : null
     };
   });
@@ -533,6 +538,13 @@ function bootstrap() {
     }
     if (m.deuda || m.categoria === 'cat_deudas') M.pagosDeudas += v;
     if (m.deuda && esTarjeta[m.deuda]) return;   // pagar la tarjeta no es gasto: las compras ya se contaron
+    const dg = desglosePagos[m.id];
+    if (dg) {
+      // Préstamo con tasa: solo interés, IVA y cargos son gasto; el capital es devolución de deuda
+      const costo = dg.interes + dg.iva + dg.cargos, bruto = dg.capital + costo;
+      if (costo > 0) sumarGasto(clave, amb, 'cat_intereses', bruto > 0 ? v * costo / bruto : 0);
+      return;
+    }
     sumarGasto(clave, amb, m.categoria || '_sin', v);
   });
   // Cuotas que venías pagando de antes: gasto en el mes de cada cierre
@@ -599,7 +611,8 @@ function bootstrap() {
   ).slice(0, 200).map(m => ({
     id: m.id, fecha: m.fecha, tipo: m.tipo, monto: num(m.monto), moneda: m.moneda,
     cuenta: m.cuenta, cuenta_destino: m.cuenta_destino, monto_destino: num(m.monto_destino),
-    categoria: m.categoria, ambito: m.ambito, deuda: m.deuda, nota: m.nota
+    categoria: m.categoria, ambito: m.ambito, deuda: m.deuda, nota: m.nota,
+    tarjeta: m.tarjeta || '', cuotas: num(m.cuotas) || '', desglose: desglosePagos[m.id] || null
   }));
 
   return {
@@ -641,7 +654,7 @@ function bootstrap() {
  *   + intereses, consumos y ajustes posteriores
  *   − pagos posteriores (movimientos vinculados a la deuda)
  */
-function saldoDeuda(d, eventos, movs, planes, feriados) {
+function saldoDeuda(d, eventos, movs, planes, feriados, info) {
   let base = num(d.saldo_inicial);
   let baseTs = tsNum(d.creado);
   let baseFecha = d.fecha_alta || aStr(new Date(baseTs || Date.now()));
@@ -660,16 +673,30 @@ function saldoDeuda(d, eventos, movs, planes, feriados) {
   evs.forEach(e => { if (e.tipo !== 'resumen' && tsNum(e.creado) > baseTs) pasos.push({ ts: tsNum(e.creado), suma: num(e.monto) }); });
   movs.forEach(m => {
     if (m.deuda === d.id && m.tipo === 'egreso' && tsNum(m.creado) > baseTs) {
-      pasos.push({ ts: tsNum(m.creado), pago: num(m.monto_destino) || num(m.monto) });   // monto_destino = lo aplicado en la moneda de la deuda
+      pasos.push({ ts: tsNum(m.creado), pago: num(m.monto_destino) || num(m.monto), mov: m.id });   // monto_destino = lo aplicado en la moneda de la deuda
     }
   });
   pasos.sort((a, b) => a.ts - b.ts);
   let s = base;
   pasos.forEach(p => {
-    if (p.suma !== undefined) s += p.suma;
-    else s = aplicarPago(s, p.pago, d);
+    if (p.suma !== undefined) { s += p.suma; return; }
+    const dg = desglosarPago(s, p.pago, d);
+    s = Math.max(0, s - dg.capital);
+    if (info) {
+      info.pagos[p.mov] = dg;
+      info.capital += dg.capital; info.intereses += dg.interes + dg.iva + dg.cargos;
+    }
   });
   return s;
+}
+
+/** Cómo se reparte un pago: interés del mes, IVA, cargos y lo que va a capital. */
+function desglosarPago(capital, pago, d) {
+  if (!esPrestamoConTasa(d)) return { capital: pago, interes: 0, iva: 0, cargos: 0 };
+  const interes = capital * num(d.tasa) / 1200;
+  const iva = interes * ivaDe(d) / 100;
+  const cargos = Math.min(num(d.cargos), Math.max(0, pago - interes - iva));
+  return { capital: redondear(Math.max(0, pago - interes - iva - cargos)), interes: redondear(interes), iva: redondear(iva), cargos: redondear(cargos) };
 }
 
 /* ============================================================

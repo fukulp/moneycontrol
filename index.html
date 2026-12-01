@@ -555,6 +555,7 @@ function meses() {
     if (m.deuda) M.pagosDeudas += v;
     const de = m.deuda && deuda(m.deuda);
     if (de && de.tipo === 'tarjeta') return;
+    if (m.desglose) { const q = m.desglose, costo = q.interes + q.iva + q.cargos, bruto = q.capital + costo; if (costo > 0) sumar(M, amb, 'cat_intereses', v * costo / bruto); return; }
     sumar(M, amb, m.categoria || '_sin', v);
   });
   return Object.values(out);
@@ -654,7 +655,8 @@ function filaMov(m) {
   }
   const tj = m.tarjeta && deuda(m.tarjeta);
   const medio = tj ? tj.acreedor + (m.cuotas > 1 ? `, ${m.cuotas} cuotas` : '') : c ? c.nombre : '';
-  const sub = m.tipo === 'transferencia' ? 'Transferencia' : [medio, m.nota].filter(Boolean).join(' – ');
+  const parteCapital = m.desglose ? `${fmtC(m.desglose.capital, m.moneda)} a capital` : '';
+  const sub = m.tipo === 'transferencia' ? 'Transferencia' : [medio, parteCapital, m.nota].filter(Boolean).join(' – ');
   return `<button class="fila" data-act="verMov" data-id="${esc(m.id)}">${t}
     <span class="txt"><div class="t">${m._pend ? '<span class="pend" title="Sin enviar">●</span> ' : ''}${esc(titulo)}</div><div class="s">${esc(sub)}</div></span>
     <span class="der"><div class="v num ${cls}">${signo}${fmtC(m.monto, m.moneda)}</div>${m.ambito === 'NEGOCIO' ? '<span class="tag">Negocio</span>' : ''}</span></button>`;
@@ -791,6 +793,10 @@ function verMov(id) {
     m.monto_destino ? ['Monto acreditado', fmtNum(m.monto_destino)] : null,
     m.categoria ? ['Categoría', catNombre(m.categoria, true)] : null,
     m.deuda ? ['Deuda', (deuda(m.deuda) || {}).acreedor] : null,
+    m.desglose ? ['A capital', fmtC(m.desglose.capital, m.moneda)] : null,
+    m.desglose ? ['Interés', fmtC(m.desglose.interes, m.moneda)] : null,
+    m.desglose ? ['IVA del interés', fmtC(m.desglose.iva, m.moneda)] : null,
+    m.desglose && m.desglose.cargos ? ['Seguro y cargos', fmtC(m.desglose.cargos, m.moneda)] : null,
     m.tipo !== 'transferencia' ? ['Ámbito', m.ambito === 'NEGOCIO' ? 'Negocio' : 'Personal'] : null,
     m.nota ? ['Nota', m.nota] : null,
     m._pend ? ['Estado', 'Guardado en el teléfono, sin enviar'] : null
@@ -813,6 +819,7 @@ function rDeudas() {
   const total = activas.reduce((a, d) => a + Math.max(0, aArs(d.saldo, d.moneda)), 0);
   const cuotas = activas.reduce((a, d) => a + aArs((conTasa(d) ? d.proxCuota : d.cuota) || 0, d.moneda), 0);
   const ref = (V.dashboard || {}).deudaRef || 0, bajo = ref > 0 ? Math.max(0, 1 - total / ref) : 0;
+  const conIntereses = activas.reduce((a, d) => a + Math.max(0, aArs(conTasa(d) && d.totalAPagar ? d.totalAPagar : d.saldo, d.moneda)), 0);
 
   let h = `<div class="titulo-grande">Deudas</div>
     <div class="hero deuda">
@@ -820,6 +827,7 @@ function rDeudas() {
       <div class="monto num">${fmtC(total)}</div>
       <div class="barra-h"><b style="width:${(bajo * 100).toFixed(1)}%"></b></div>
       <div class="sub">${bajo > 0 ? `Bajaste ${(bajo * 100).toFixed(1)}% desde el máximo de ${fmtC(ref)}` : 'Cada pago que cargues mueve esta barra.'}</div>
+      ${conIntereses > total + 1 ? `<div class="sub" style="margin-top:4px">Sumando intereses, IVA y cargos que faltan de los préstamos: ≈ ${fmtC(conIntereses)}</div>` : ''}
       <div class="dos">
         <div><div class="k">Cuotas fijas por mes</div><div class="v num">${fmtC(cuotas)}</div></div>
         <div><div class="k">Podés destinar</div><div class="v num">${fmtC(Number(V.config.monto_mensual_deudas) || 0)}</div></div>
@@ -853,7 +861,12 @@ function cardDeuda(d) {
   } else if (d.cuota) filas.push(['Cuota', fmtC(d.cuota, d.moneda)]);
   if (d.cuotasEst) filas.push(['Faltan', `≈ ${d.cuotasEst} cuota${d.cuotasEst > 1 ? 's' : ''}`]);
   if (d.finEst) filas.push(['Terminás', `≈ ${fmtMesAnio(d.finEst, true)}`]);
-  if (d.totalAPagar) filas.push(['Total a pagar', `≈ ${fmtC(d.totalAPagar, d.moneda)}`]);
+  if (d.totalAPagar) {
+    filas.push(['Intereses, IVA y cargos que faltan', `≈ ${fmtC(d.interesesFuturos, d.moneda)}`]);
+    filas.push(['Total pendiente', `≈ ${fmtC(d.totalAPagar, d.moneda)}`]);
+  }
+  if (conTasa(d) && (d.pagadoCapital || d.pagadoIntereses))
+    filas.push(['Ya pagaste', `${fmtC(d.pagadoCapital, d.moneda)} de capital y ${fmtC(d.pagadoIntereses, d.moneda)} de intereses, IVA y cargos`]);
   return `<div class="tarjeta">
     <div class="cab">${tile(i, col)}
       <div style="flex:1;min-width:0"><div style="font-weight:800;font-size:1.05rem">${esc(d.acreedor)}</div><div class="muted" style="font-size:.84rem">${TIPOS_DEUDA[d.tipo] || d.tipo}${conTasa(d) ? `, TNA ${fmtNum(d.tasa)}%` : ''}${d.estado !== 'activa' ? ', cancelada' : ''}</div></div>
@@ -1346,6 +1359,7 @@ function renderCarga() {
     }).join('') || '<span class="muted">No cargaste deudas todavía.</span>'}</div>`;
     const de = deuda(F.deuda);
     if (de && de.moneda !== cta.moneda) h += campoConversion('Se descuenta de la deuda (' + (de.moneda === 'USD' ? 'dólares' : 'pesos') + ')', cta.moneda, de.moneda);
+    if (de && conTasa(de)) h += `<div id="f-desg">${previaPago(de)}</div>`;
   }
 
   h += `<details class="mas" ${F.fecha !== hoyLocal() || F.nota ? 'open' : ''}><summary>Fecha y nota</summary>
@@ -1355,6 +1369,21 @@ function renderCarga() {
     <div style="margin-top:18px"><button class="boton-ancho" data-act="guardarMov">${F.editId ? 'Guardar cambios' : 'Guardar'}</button></div>`;
   $('#carga-in').innerHTML = h;
   prevMonto();
+}
+
+/** Cómo se reparte el pago de un préstamo: capital, interés, IVA y cargos. */
+function previaPago(de) {
+  const pago = parseMonto(F.monto_destino) || parseMonto(F.monto);
+  if (!(pago > 0)) return '';
+  const interes = de.saldo * de.tasa / 1200, iva = interes * ivaDe(de) / 100;
+  const cargos = Math.min(Number(de.cargos) || 0, Math.max(0, pago - interes - iva));
+  const capital = Math.max(0, pago - interes - iva - cargos);
+  const fila = (k, v, fuerte) => `<div style="display:flex;justify-content:space-between;font-size:.88rem;padding:2px 0"><span class="muted">${k}</span><span class="num" style="font-weight:${fuerte ? 800 : 600}">${fmtC(v, de.moneda)}</span></div>`;
+  return `<div class="tarjeta" style="margin-top:12px;padding:14px">
+    <div style="font-weight:800;margin-bottom:4px">Cómo se reparte este pago</div>
+    ${fila('Baja el capital', capital, true)}${fila('Interés del mes', interes)}${fila('IVA del interés', iva)}${cargos ? fila('Seguro y cargos', cargos) : ''}
+    <div class="muted" style="font-size:.8rem;margin-top:6px">Solo el interés, el IVA y los cargos cuentan como gasto. Capital que queda: ${fmtC(Math.max(0, de.saldo - capital), de.moneda)}.</div>
+  </div>`;
 }
 
 /** Cuotas, recargo y simulación de los próximos resúmenes. */
@@ -1617,6 +1646,7 @@ document.addEventListener('input', e => {
   F[k] = e.target.value;
   if (k === 'monto') { prevMonto(); if ($('#f-mdest') && !F.monto_destino) conservarFoco(renderCarga); }
   if (k === 'cuotas') { F.cuotas = Math.max(1, Number(e.target.value) || 1); }
+  if ((k === 'monto' || k === 'monto_destino') && $('#f-desg')) { const de = deuda(F.deuda); if (de) $('#f-desg').innerHTML = previaPago(de); }
   if ((k === 'monto' || k === 'cuotas' || k === 'total' || k === 'fecha') && $('#f-sim')) {
     const t = tarjetaSel(); if (t) $('#f-sim').innerHTML = simulacion(t, parseMonto(F.total) || parseMonto(F.monto), Math.max(1, Number(F.cuotas) || 1));
   }
