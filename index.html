@@ -256,8 +256,8 @@ let V = null;
 
 // Estado de cada pantalla
 const F = { tipo: 'egreso', monto: '', categoria: '', cuenta: last.cuenta || '', cuenta_destino: '',
-            monto_destino: '', ambito: 'PERSONAL', deuda: '', fecha: hoyLocal(), nota: '', todas: false, editId: '', cuotas: 1, total: '' };
-const FM = { tipo: 'todos', cuenta: '' };                     // filtro de movimientos
+            monto_destino: '', ambito: 'PERSONAL', deuda: '', fecha: hoyLocal(), nota: '', todas: false, editId: '', cuotas: 1, total: '', sub: '' };
+const FM = { tipo: 'todos', cuenta: '', sub: '' };      // sub: '' todos, id, o '_none' (sin asignar)                     // filtro de movimientos
 const INF = { vista: 'caja', tipo: 'egreso', mes: '', modo: 'tendencia' };   // informes: caja = plata que entró y salió
 
 /* =====================================================================
@@ -514,6 +514,25 @@ function ingresoPromedio() {
   const ms = meses().map(m => m.ingresos.PERSONAL + m.ingresos.NEGOCIO).filter(v => v > 0).slice(-3);
   return ms.length ? ms.reduce((a, b) => a + b, 0) / ms.length : 0;
 }
+/* ---------- Clasificación dentro del ámbito (Fuku, Sari, Atocha, Proxies…) ---------- */
+function subambitos() {
+  const v = V && V.config && V.config.subambitos;
+  if (Array.isArray(v)) return v;
+  try { return JSON.parse(v || '[]') || []; } catch (e) { return []; }
+}
+const subDe = id => subambitos().find(x => x.id === id);
+const subsDelAmbito = amb => subambitos().filter(x => x.ambito === amb);
+/** Si la clasificación elegida no es del ámbito actual, usa la última elegida para ese ámbito. */
+function ajustarSub() {
+  const x = subDe(F.sub);
+  if (!x || x.ambito !== F.ambito) F.sub = ((last.sub || {})[F.ambito]) || '';
+  if (F.sub && !subDe(F.sub)) F.sub = '';
+}
+function tagSub(m) {
+  const x = m.sub && subDe(m.sub);
+  if (x) return `<span class="tag" style="background:color-mix(in srgb,${x.color} 15%,transparent);color:${x.color}">${esc(x.nombre)}</span>`;
+  return m.ambito === 'NEGOCIO' ? '<span class="tag">Negocio</span>' : '';
+}
 const TIPOS_DEUDA = { tarjeta: 'Tarjeta', prestamo: 'Préstamo', personal: 'Personal' };
 
 /* =====================================================================
@@ -651,9 +670,21 @@ function vistaMes(M, vista = INF.vista) {
   if (!M) return { ing: vacio, egr: vacio, cats: {}, deudas: {}, aDeudas: 0 };
   if (vista === 'caja' && M.caja) {
     const aDeudas = Object.values(M.caja.deudas).reduce((a, b) => a + b, 0);
-    return { ing: M.caja.entradas, egr: M.caja.salidas, cats: M.caja.categorias, deudas: M.caja.deudas, aDeudas };
+    return { ing: M.caja.entradas, egr: M.caja.salidas, cats: M.caja.categorias, deudas: M.caja.deudas, aDeudas, subs: M.caja.subs || subsLocal(M.mes) };
   }
-  return { ing: M.ingresos, egr: M.egresos, cats: M.categorias, deudas: {}, aDeudas: M.pagosDeudas || 0 };
+  return { ing: M.ingresos, egr: M.egresos, cats: M.categorias, deudas: {}, aDeudas: M.pagosDeudas || 0, subs: M.subs || subsLocal(M.mes) };
+}
+
+/** Totales por clasificación con los movimientos recientes (si la planilla no los manda). */
+function subsLocal(mes) {
+  const out = {};
+  V.movimientos.forEach(m => {
+    if (String(m.fecha).slice(0, 7) !== mes || m.tipo === 'transferencia') return;
+    const k = m.sub || '_', v = aArs(m.monto, m.moneda);
+    out[k] = out[k] || { ing: 0, egr: 0 };
+    out[k][m.tipo === 'ingreso' ? 'ing' : 'egr'] += v;
+  });
+  return out;
 }
 
 /* =====================================================================
@@ -754,7 +785,7 @@ function filaMov(m) {
   const sub = m.tipo === 'transferencia' ? 'Transferencia' : [medio, parteCapital, m.nota].filter(Boolean).join(' – ');
   return `<button class="fila" data-act="verMov" data-id="${esc(m.id)}">${t}
     <span class="txt"><div class="t">${m._pend ? '<span class="pend" title="Sin enviar">●</span> ' : ''}${esc(titulo)}</div><div class="s">${esc(sub)}</div></span>
-    <span class="der"><div class="v num ${cls}">${signo}${fmtC(m.monto, m.moneda)}</div>${m.ambito === 'NEGOCIO' ? '<span class="tag">Negocio</span>' : ''}</span></button>`;
+    <span class="der"><div class="v num ${cls}">${signo}${fmtC(m.monto, m.moneda)}</div>${tagSub(m)}</span></button>`;
 }
 
 function vacio(icono, texto, boton = '') {
@@ -864,9 +895,19 @@ function rMovs() {
   let lista = V.movimientos;
   if (FM.tipo !== 'todos') lista = lista.filter(m => m.tipo === FM.tipo);
   if (FM.cuenta) lista = lista.filter(m => m.cuenta === FM.cuenta || m.cuenta_destino === FM.cuenta);
+  const subs = subambitos();
+  const sinAsignar = V.movimientos.filter(m => m.tipo !== 'transferencia' && !(m.sub && subDe(m.sub))).length;
+  if (FM.sub === '_none') lista = lista.filter(m => m.tipo !== 'transferencia' && !(m.sub && subDe(m.sub)));
+  else if (FM.sub) lista = lista.filter(m => m.sub === FM.sub);
   let h = `<div class="titulo-grande">Movimientos</div>
     <div class="seg">${[['todos', 'Todos', ''], ['egreso', 'Gastos', COL.rojo], ['ingreso', 'Ingresos', COL.verde]].map(([k, t, c]) =>
       `<button data-act="fm" data-t="${k}" class="${FM.tipo === k ? 'on' : ''}">${c ? `<i style="background:${c}"></i>` : ''}${t}</button>`).join('')}</div>`;
+  if (subs.length) h += `<div class="carril" style="margin-top:10px">${[['', 'Todos', ''], ...subs.map(x => [x.id, x.nombre, x.color]), ['_none', `Sin asignar (${sinAsignar})`, COL.gris]].map(([k, t, c]) =>
+    `<button class="cta-btn ${FM.sub === k ? 'on' : ''}" style="padding:8px 13px" data-act="fmSub" data-v="${k}">${c ? `<span style="width:9px;height:9px;border-radius:50%;background:${c};display:block"></span>` : ''}<b>${esc(t)}</b></button>`).join('')}</div>`;
+  if (FM.sub === '_none' && lista.length) {
+    h += `<div class="muted" style="font-size:.84rem;margin:12px 6px 0">Tocá a quién corresponde cada movimiento. Se guarda al instante.</div>`;
+    return h + `<div class="grupo" style="margin-top:10px">${lista.map(filaClasificar).join('')}</div>`;
+  }
   if (FM.cuenta && cuenta(FM.cuenta)) {
     const c = cuenta(FM.cuenta), [i, col] = cuentaVis(c);
     h += `<div class="botones"><button class="boton" data-act="fmCuenta" style="display:flex;align-items:center;gap:8px">${tile(i, col, 'chico', 16)}${esc(c.nombre)} ${ic('x', 16)}</button></div>`;
@@ -886,6 +927,32 @@ function rMovs() {
   return h + `<p class="muted" style="text-align:center;font-size:.82rem;margin-top:18px">Se muestran los últimos 200. El historial completo está en la planilla.</p>`;
 }
 
+/** Fila con botones para asignar la clasificación de un toque. */
+function filaClasificar(m) {
+  const [i, col] = catVis(m.categoria);
+  const tj = m.tarjeta && deuda(m.tarjeta), c = cuenta(m.cuenta);
+  return `<div class="fila" style="flex-wrap:wrap">${tile(i, col)}
+    <span class="txt"><div class="t">${esc(catNombre(m.categoria))}${m.nota ? ' – ' + esc(m.nota) : ''}</div>
+      <div class="s">${fmtFecha(m.fecha)}, ${esc(tj ? tj.acreedor : c ? c.nombre : '')}</div></span>
+    <span class="der"><div class="v num ${m.tipo === 'ingreso' ? 'pos' : ''}">${m.tipo === 'ingreso' ? '+' : '−'}${fmtC(m.monto, m.moneda)}</div></span>
+    <div class="carril" style="width:100%;padding-left:55px;margin-top:2px">${subambitos().slice().sort((a, b) => (b.ambito === m.ambito) - (a.ambito === m.ambito)).map(x =>
+      `<button class="cta-btn" style="padding:6px 12px" data-act="asignarSub" data-id="${esc(m.id)}" data-v="${esc(x.id)}">
+        <span style="width:9px;height:9px;border-radius:50%;background:${x.color};display:block"></span><b>${esc(x.nombre)}</b></button>`).join('')}</div></div>`;
+}
+
+/** Guarda la clasificación (y el ámbito que le corresponde) de un movimiento ya cargado. */
+function asignarSub(id, subId) {
+  const m = V.movimientos.find(x => x.id === id), x = subDe(subId);
+  if (!m || !x) return;
+  const pend = queue.find(o => o.id === id && o.action === 'mov.add');
+  if (pend) { pend.data.sub = x.id; pend.data.ambito = x.ambito; save(LS.queue, queue); render(); return; }
+  const campos = ['tipo', 'monto', 'cuenta', 'cuenta_destino', 'monto_destino', 'categoria', 'deuda', 'nota', 'fecha', 'tarjeta', 'cuotas'];
+  const data = { id };
+  campos.forEach(k => { if (m[k] !== undefined && m[k] !== null && m[k] !== '') data[k] = m[k]; });
+  data.ambito = x.ambito; data.sub = x.id;
+  encolar('mov.edit', data);
+}
+
 function verMov(id) {
   const m = V.movimientos.find(x => x.id === id); if (!m) return;
   const c = cuenta(m.cuenta);
@@ -902,7 +969,7 @@ function verMov(id) {
     m.desglose ? ['Interés', fmtC(m.desglose.interes, m.moneda)] : null,
     m.desglose ? ['IVA del interés', fmtC(m.desglose.iva, m.moneda)] : null,
     m.desglose && m.desglose.cargos ? ['Seguro y cargos', fmtC(m.desglose.cargos, m.moneda)] : null,
-    m.tipo !== 'transferencia' ? ['Ámbito', m.ambito === 'NEGOCIO' ? 'Negocio' : 'Personal'] : null,
+    m.tipo !== 'transferencia' ? ['Ámbito', (m.ambito === 'NEGOCIO' ? 'Negocio' : 'Personal') + (m.sub && subDe(m.sub) ? ' – ' + subDe(m.sub).nombre : '')] : null,
     m.nota ? ['Nota', m.nota] : null,
     m._pend ? ['Estado', 'Guardado en el teléfono, sin enviar'] : null
   ].filter(Boolean);
@@ -1266,6 +1333,21 @@ function rInformes() {
   h += `<div class="seccion"><h2>Personal y negocio</h2></div><div class="grupo">
     <div class="fila">${tile('user', COL.azul)}<span class="txt"><div class="t">Personal</div><div class="s"><span class="mini-barra" style="--c:${COL.azul}"><b style="width:${p / t * 100}%"></b></span>${Math.round(p / t * 100)}%</div></span><span class="der"><div class="v num">${fmtC(p)}</div></span></div>
     <div class="fila">${tile('briefcase', COL.naranja)}<span class="txt"><div class="t">Negocio</div><div class="s"><span class="mini-barra" style="--c:${COL.naranja}"><b style="width:${n / t * 100}%"></b></span>${Math.round(n / t * 100)}%</div></span><span class="der"><div class="v num">${fmtC(n)}</div></span></div></div>`;
+  // Por clasificación
+  const subs = subambitos();
+  if (subs.length) {
+    const campo = esGasto ? 'egr' : 'ing', S = N.subs || {};
+    const filas = subs.map(x => ({ x, v: (S[x.id] || {})[campo] || 0 }));
+    const sin = Object.keys(S).filter(k => !subDe(k)).reduce((a, k) => a + (S[k][campo] || 0), 0);
+    const tot = filas.reduce((a, f) => a + f.v, 0) + sin || 1;
+    h += `<div class="seccion"><h2>Por persona y proyecto</h2></div><div class="grupo">${filas.map(({ x, v }) =>
+      `<button class="fila" data-act="verSub" data-v="${esc(x.id)}">${tile(x.icono || (x.ambito === 'NEGOCIO' ? 'briefcase' : 'user'), x.color)}
+        <span class="txt"><div class="t">${esc(x.nombre)}</div><div class="s"><span class="mini-barra" style="--c:${x.color}"><b style="width:${v / tot * 100}%"></b></span>${Math.round(v / tot * 100)}%, ${x.ambito === 'NEGOCIO' ? 'negocio' : 'personal'}</div></span>
+        <span class="der"><div class="v num">${fmtC(v)}</div></span></button>`).join('')}
+      ${sin ? `<button class="fila" data-act="verSub" data-v="_none">${tile('tag', COL.gris)}<span class="txt"><div class="t">Sin asignar</div>
+        <div class="s"><span class="mini-barra" style="--c:${COL.gris}"><b style="width:${sin / tot * 100}%"></b></span>${Math.round(sin / tot * 100)}%</div></span>
+        <span class="der"><div class="v num">${fmtC(sin)}</div></span></button>` : ''}</div>`;
+  }
   if (!(V.meses && V.meses.length)) h += `<p class="muted" style="font-size:.8rem;text-align:center;margin-top:16px">Calculado con los últimos movimientos. Actualizá Code.gs para ver los totales completos.</p>`;
   return h;
 }
@@ -1357,6 +1439,11 @@ function rAjustes() {
       <span class="der"><div class="v num">${fmtC(c.saldo, c.moneda)}</div></span></button>`;
   }).join('')}<button class="fila accion" data-act="cuentaForm">${ic('plus', 20, 2.4)}<span>Agregar cuenta</span></button></div>`;
 
+  h += `<div class="seccion"><h2>Personal y negocio</h2></div><div class="grupo">${['PERSONAL', 'NEGOCIO'].map(a =>
+    subsDelAmbito(a).map(x => `<button class="fila" data-act="subForm" data-id="${esc(x.id)}">${tile(x.icono || (a === 'NEGOCIO' ? 'briefcase' : 'user'), x.color)}
+      <span class="txt"><div class="t">${esc(x.nombre)}</div><div class="s">${a === 'NEGOCIO' ? 'Negocio' : 'Personal'}</div></span><span class="chev">${ic('chev', 18)}</span></button>`).join('')).join('')}
+    <button class="fila accion" data-act="subForm">${ic('plus', 20, 2.4)}<span>Agregar persona o proyecto</span></button></div>`;
+
   [['egreso', 'Categorías de gastos'], ['ingreso', 'Categorías de ingresos']].forEach(([t, titulo]) => {
     const principales = V.categorias.filter(c => !c.padre && c.tipo === t);
     h += `<div class="seccion"><h2>${titulo}</h2></div><div class="grupo">${principales.map(c => {
@@ -1372,6 +1459,29 @@ function rAjustes() {
   });
   h += `<p class="muted" style="text-align:center;font-size:.8rem;margin-top:22px">Tus datos viven en tu Google Sheet. Esta app solo guarda una copia en el teléfono.</p>`;
   return h;
+}
+
+function subForm(id) {
+  const x = id ? subDe(id) : null;
+  abrirForm({
+    titulo: x ? 'Editar' : 'Nueva persona o proyecto',
+    valores: x || { ambito: 'PERSONAL' },
+    campos: [
+      { k: 'nombre', label: 'Nombre', tipo: 'text', placeholder: 'ej: Fuku, Atocha' },
+      { k: 'ambito', label: 'Ámbito', tipo: 'select', opts: [['PERSONAL', 'Personal'], ['NEGOCIO', 'Negocio']] },
+      { k: '_vis', tipo: 'visual', auto: x ? [x.ambito === 'NEGOCIO' ? 'briefcase' : 'user', x.color || COL.azul] : ['user', COL.azul] }
+    ],
+    enviar: v => {
+      if (!v.nombre.trim()) return 'Falta el nombre';
+      const lista = subambitos().slice();
+      const nuevoId = x ? x.id : (v.nombre.trim().toLowerCase().normalize('NFD').replace(/[^a-z0-9]+/g, '').slice(0, 20) || 'sub') + '_' + Date.now().toString(36).slice(-4);
+      const item = { id: nuevoId, nombre: v.nombre.trim(), ambito: v.ambito, color: v.color || (x && x.color) || COL.azul, icono: v.icono || '' };
+      const i = lista.findIndex(y => y.id === nuevoId);
+      if (i >= 0) lista[i] = item; else lista.push(item);
+      encolar('config.set', { subambitos: JSON.stringify(lista) });
+    }
+  });
+  if (x) $('#modal-form .acciones').insertAdjacentHTML('afterbegin', `<button type="button" class="borrar" data-act="borrarSub" data-id="${esc(x.id)}">Borrar</button>`);
 }
 
 function conexionForm() {
@@ -1473,6 +1583,7 @@ function catForm(id, tipo) {
 function abrirCarga() {
   if (!V.cuentas.length) { conexionForm(); return; }
   if (!F.editId && F.fecha !== hoyLocal() && !F.nota && !F.monto) F.fecha = hoyLocal();
+  if (!F.editId) ajustarSub();
   renderCarga();
   const d = $('#carga');
   if (!d.open) d.showModal();
@@ -1533,6 +1644,10 @@ function renderCarga() {
   } else {
     h += `<span class="etq">Ámbito</span><div class="seg">${['PERSONAL', 'NEGOCIO'].map(a =>
       `<button data-act="ambito" data-a="${a}" class="${F.ambito === a ? 'on' : ''}">${a === 'PERSONAL' ? 'Personal' : 'Negocio'}</button>`).join('')}</div>`;
+    const subs = subsDelAmbito(F.ambito);
+    if (subs.length) h += `<div class="carril" style="margin-top:8px">${subs.map(x =>
+      `<button class="cta-btn ${F.sub === x.id ? 'on' : ''}" style="padding:9px 14px" data-act="sub" data-v="${esc(x.id)}">
+        <span style="width:10px;height:10px;border-radius:50%;background:${x.color};display:block"></span><b>${esc(x.nombre)}</b></button>`).join('')}</div>`;
   }
 
   if (F.tipo === 'egreso' && F.categoria === 'cat_deudas') {
@@ -1632,7 +1747,7 @@ function guardarMov() {
     if (!F.categoria) return toast('Elegí una categoría', true);
     const n = Math.max(1, Math.round(Number(F.cuotas) || 1)), total = parseMonto(F.total) || monto;
     if (total < monto) return toast('El total con recargo no puede ser menor al monto', true);
-    const dt = { tipo: 'egreso', monto: total, cuenta: '', tarjeta: tj.id, cuotas: n, categoria: F.categoria, ambito: F.ambito,
+    const dt = { tipo: 'egreso', monto: total, cuenta: '', tarjeta: tj.id, cuotas: n, categoria: F.categoria, ambito: F.ambito, sub: F.sub,
                  fecha: F.fecha || hoyLocal(), nota: F.nota.trim() };
     return finalizarCarga(dt);
   }
@@ -1646,7 +1761,7 @@ function guardarMov() {
     if (dc.moneda !== c.moneda) { d.monto_destino = conv(dc.moneda); if (!d.monto_destino) return toast('Completá cuánto recibís o cargá el tipo de cambio', true); }
   } else {
     if (!F.categoria) return toast('Elegí una categoría', true);
-    d.categoria = F.categoria; d.ambito = F.ambito;
+    d.categoria = F.categoria; d.ambito = F.ambito; d.sub = F.sub;
     if (F.tipo === 'egreso' && F.categoria === 'cat_deudas') {
       const de = deuda(F.deuda);
       if (!de) return toast('Elegí qué deuda pagaste', true);
@@ -1659,6 +1774,7 @@ function guardarMov() {
 
 function finalizarCarga(d) {
   const editId = F.editId;
+  if (!editId) { last.sub = Object.assign({}, last.sub, { [d.ambito || F.ambito]: d.sub || '' }); save(LS.last, last); }
   if (!editId && !esTarjetaSel()) { last.cuenta = F.cuenta; save(LS.last, last); }
   limpiarCarga();
   cerrarCarga();
@@ -1675,7 +1791,8 @@ function finalizarCarga(d) {
 }
 
 function limpiarCarga() {
-  Object.assign(F, { monto: '', categoria: '', deuda: '', monto_destino: '', nota: '', fecha: hoyLocal(), todas: false, ambito: 'PERSONAL', editId: '', cuotas: 1, total: '' });
+  Object.assign(F, { monto: '', categoria: '', deuda: '', monto_destino: '', nota: '', fecha: hoyLocal(), todas: false, ambito: 'PERSONAL', editId: '', cuotas: 1, total: '', sub: '' });
+  F.sub = (last.sub || {}).PERSONAL || '';
   if (esTarjetaSel()) F.cuenta = last.cuenta && !String(last.cuenta).startsWith(TJ) ? last.cuenta : '';
 }
 
@@ -1683,7 +1800,7 @@ function editarMov(id) {
   const m = V.movimientos.find(x => x.id === id); if (!m) return;
   Object.assign(F, {
     editId: id, tipo: m.tipo, monto: fmtNum(m.monto), categoria: m.categoria || '', cuenta: m.tarjeta ? TJ + m.tarjeta : m.cuenta,
-    cuotas: m.cuotas || 1, total: '',
+    cuotas: m.cuotas || 1, total: '', sub: m.sub || '',
     cuenta_destino: m.cuenta_destino || '', monto_destino: m.monto_destino ? fmtNum(m.monto_destino) : '',
     ambito: m.ambito === 'NEGOCIO' ? 'NEGOCIO' : 'PERSONAL', deuda: m.deuda || '', fecha: m.fecha, nota: m.nota || '',
     todas: false
@@ -1792,16 +1909,24 @@ const acciones = {
   tipo: d => { F.tipo = d.t; F.categoria = ''; F.deuda = ''; F.monto_destino = ''; F.todas = false; renderCarga(); },
   cat: d => elegirCategoria(d.id),
   todas: () => { F.todas = !F.todas; renderCarga(); },
-  ambito: d => { F.ambito = d.a; renderCarga(); },
+  ambito: d => { F.ambito = d.a; ajustarSub(); renderCarga(); },
+  sub: d => { F.sub = F.sub === d.v ? '' : d.v; renderCarga(); },
   set: d => {
     F[d.k] = d.v; F.monto_destino = '';
-    if (d.k === 'cuenta') { const c = cuenta(d.v), ca = cat(F.categoria); if (c && c.ambito && !(ca && ca.ambito)) F.ambito = c.ambito; }
+    if (d.k === 'cuenta') { const c = cuenta(d.v), ca = cat(F.categoria); if (c && c.ambito && !(ca && ca.ambito)) { F.ambito = c.ambito; ajustarSub(); } }
     renderCarga();
   },
   guardarMov: () => guardarMov(),
   verMov: d => verMov(d.id),
   verCuenta: d => { FM.cuenta = d.id; FM.tipo = 'todos'; vista = 'movs'; render(); window.scrollTo(0, 0); },
   fm: d => { FM.tipo = d.t; render(); },
+  verSub: d => { FM.sub = d.v; FM.tipo = 'todos'; FM.cuenta = ''; vista = 'movs'; render(); window.scrollTo(0, 0); },
+  fmSub: d => { FM.sub = d.v; render(); },
+  asignarSub: d => { asignarSub(d.id, d.v); toast('Clasificado'); },
+  subForm: d => subForm(d.id),
+  borrarSub: d => confirmar('¿Borrar esta clasificación? Los movimientos quedan sin asignar.', 'Borrar', () => {
+    encolar('config.set', { subambitos: JSON.stringify(subambitos().filter(x => x.id !== d.id)) });
+  }),
   fmCuenta: () => { FM.cuenta = ''; render(); },
   borrarMov: d => confirmar('¿Borrar este movimiento?', 'Borrar', () => {
     const i = queue.findIndex(o => o.id === d.id && o.action === 'mov.add');
@@ -1853,6 +1978,7 @@ function elegirCategoria(id) {
   const c = cat(id);
   const cc = cuenta(F.cuenta);
   F.ambito = (c && c.ambito) || (cc && cc.ambito) || 'PERSONAL';
+  ajustarSub();
   if (id !== 'cat_deudas') F.deuda = '';
   renderCarga();
 }

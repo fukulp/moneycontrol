@@ -22,7 +22,7 @@
  */
 
 const TZ = 'America/Argentina/Buenos_Aires';
-const VERSION = 11;   // la app avisa si la planilla corre una versión más vieja de este código
+const VERSION = 12;   // la app avisa si la planilla corre una versión más vieja de este código
 
 // Estructura de cada hoja: nombre → columnas
 const HOJAS = {
@@ -31,7 +31,7 @@ const HOJAS = {
   Categorias:     ['id', 'nombre', 'padre', 'tipo', 'ambito', 'presupuesto', 'activa', 'icono', 'color'],
   Movimientos:    ['id', 'fecha', 'tipo', 'monto', 'moneda', 'cuenta', 'cuenta_destino', 'monto_destino',
                    'categoria', 'ambito', 'deuda', 'nota', 'creado',
-                   'tarjeta', 'cuotas'],   // compra con tarjeta: id de la tarjeta (deuda) y cantidad de cuotas
+                   'tarjeta', 'cuotas', 'sub'],   // sub: a quién o a qué corresponde dentro del ámbito (ej. Fuku, Atocha)   // compra con tarjeta: id de la tarjeta (deuda) y cantidad de cuotas
   Deudas:         ['id', 'tipo', 'acreedor', 'moneda', 'saldo_inicial', 'fecha_alta', 'cuota', 'cuotas_restantes',
                    'vencimiento', 'cierre', 'tasa', 'pago_minimo', 'estado', 'notas', 'creado',
                    'iva', 'cargos', 'icono', 'color'],   // iva: % sobre intereses (préstamos) · cargos: seguro y otros fijos por mes
@@ -95,6 +95,14 @@ const CATEGORIAS_INICIALES = [
   ['cat_sueldo', 'Sueldo', '', 'ingreso', 'PERSONAL'],
   ['cat_neg_ventas', 'Negocio-Ventas', '', 'ingreso', 'NEGOCIO'],
   ['cat_otros_in', 'Otros ingresos', '', 'ingreso', '']
+];
+
+// Clasificación dentro de cada ámbito (editable desde la app, se guarda en Config → subambitos)
+const SUBAMBITOS_INICIALES = [
+  { id: 'fuku', nombre: 'Fuku', ambito: 'PERSONAL', color: '#0a6cff' },
+  { id: 'sari', nombre: 'Sari', ambito: 'PERSONAL', color: '#ec3d77' },
+  { id: 'atocha', nombre: 'Atocha', ambito: 'NEGOCIO', color: '#f08a00' },
+  { id: 'proxies', nombre: 'Proxies', ambito: 'NEGOCIO', color: '#a64fd8' }
 ];
 
 const CATS_RAPIDAS_DEFAULT = ['cat_super', 'cat_delivery', 'cat_transporte', 'cat_servicios',
@@ -183,6 +191,7 @@ function migrar() {
   }
   const cfg = leerConfig();
   if (!('limite_cuotas' in cfg)) appendRow('Config', { clave: 'limite_cuotas', valor: 15 });
+  if (!('subambitos' in cfg)) appendRow('Config', { clave: 'subambitos', valor: JSON.stringify(SUBAMBITOS_INICIALES) });
 }
 
 /** Muestra el token en el registro de ejecución. */
@@ -411,7 +420,7 @@ function armarMovimiento(d) {
       fecha: validarFecha(d.fecha) || hoyStr(), tipo: 'egreso', monto: monto, moneda: tj.moneda || 'ARS',
       cuenta: '', cuenta_destino: '', monto_destino: '', categoria: d.categoria || '',
       ambito: d.ambito === 'NEGOCIO' ? 'NEGOCIO' : 'PERSONAL', deuda: '', nota: String(d.nota || '').slice(0, 300),
-      tarjeta: tj.id, cuotas: Math.max(1, Math.min(60, Math.round(num(d.cuotas) || 1)))
+      tarjeta: tj.id, cuotas: Math.max(1, Math.min(60, Math.round(num(d.cuotas) || 1))), sub: limpiarSub(d.sub)
     };
   }
   const cuenta = buscar('Cuentas', d.cuenta);
@@ -434,10 +443,11 @@ function armarMovimiento(d) {
     ambito: d.ambito === 'NEGOCIO' ? 'NEGOCIO' : 'PERSONAL',
     deuda: d.tipo === 'egreso' ? (d.deuda || '') : '',
     nota: String(d.nota || '').slice(0, 300),
-    tarjeta: '', cuotas: ''
+    tarjeta: '', cuotas: '', sub: d.tipo === 'transferencia' ? '' : limpiarSub(d.sub)
   };
 }
 
+function limpiarSub(v) { return /^[a-z0-9_-]{1,30}$/i.test(String(v || '')) ? String(v) : ''; }
 function limpiarIcono(v) { return /^[a-zA-Z]{1,20}$/.test(String(v || '')) ? String(v) : ''; }
 function limpiarColor(v) { return /^#[0-9a-fA-F]{6}$/.test(String(v || '')) ? String(v) : ''; }
 
@@ -575,15 +585,21 @@ function bootstrap() {
     d.setUTCMonth(d.getUTCMonth() - k);
     const clave = aStr(d).slice(0, 7);
     meses[clave] = { mes: clave, ingresos: { PERSONAL: 0, NEGOCIO: 0 }, egresos: { PERSONAL: 0, NEGOCIO: 0 },
-                     pagosDeudas: 0, categorias: {}, cantidad: 0,
+                     pagosDeudas: 0, categorias: {}, cantidad: 0, subs: {},   // subs: { sub: { ing, egr } } (consumo)
                      // Flujo de caja: plata que entró y salió de las cuentas (pagos de tarjeta y cuotas completas incluidos)
-                     caja: { entradas: { PERSONAL: 0, NEGOCIO: 0 }, salidas: { PERSONAL: 0, NEGOCIO: 0 }, categorias: {}, deudas: {} } };
+                     caja: { entradas: { PERSONAL: 0, NEGOCIO: 0 }, salidas: { PERSONAL: 0, NEGOCIO: 0 }, categorias: {}, deudas: {}, subs: {} } };
   }
   const esTarjeta = {};
   deudas.forEach(d => { esTarjeta[d.id] = d.tipo === 'tarjeta'; });
-  const sumarGasto = (clave, amb, cat, v) => {
+  const sumarSub = (obj, sub, campo, v) => {
+    const k = sub || '_';
+    obj[k] = obj[k] || { ing: 0, egr: 0 };
+    obj[k][campo] = redondear(obj[k][campo] + v);
+  };
+  const sumarGasto = (clave, amb, cat, v, sub) => {
     const M = meses[clave]; if (!M) return;
     M.egresos[amb] += v;
+    sumarSub(M.subs, sub, 'egr', v);
     M.categorias[cat] = redondear((M.categorias[cat] || 0) + v);
   };
   movs.forEach(m => {
@@ -593,9 +609,10 @@ function bootstrap() {
     const clave = String(m.fecha).slice(0, 7);
     if (!m.tarjeta && meses[clave]) {
       const C = meses[clave].caja, cat = m.categoria || '_sin';
-      if (m.tipo === 'ingreso') { C.entradas[amb] += v; C.categorias[cat] = redondear((C.categorias[cat] || 0) + v); }
+      if (m.tipo === 'ingreso') { C.entradas[amb] += v; C.categorias[cat] = redondear((C.categorias[cat] || 0) + v); sumarSub(C.subs, m.sub, 'ing', v); }
       else {
         C.salidas[amb] += v;
+        sumarSub(C.subs, m.sub, 'egr', v);
         if (m.deuda) C.deudas[m.deuda] = redondear((C.deudas[m.deuda] || 0) + v);
         else C.categorias[cat] = redondear((C.categorias[cat] || 0) + v);
       }
@@ -603,7 +620,7 @@ function bootstrap() {
     if (m.tarjeta) {
       // Compra con tarjeta: el gasto se reparte una cuota por mes desde el mes de la compra
       const n = Math.max(1, num(m.cuotas) || 1);
-      for (let k = 0; k < n; k++) sumarGasto(mesMas(clave, k), amb, m.categoria || '_sin', v / n);
+      for (let k = 0; k < n; k++) sumarGasto(mesMas(clave, k), amb, m.categoria || '_sin', v / n, m.sub);
       if (meses[clave]) meses[clave].cantidad++;
       return;
     }
@@ -612,6 +629,7 @@ function bootstrap() {
     M.cantidad++;
     if (m.tipo === 'ingreso') {
       M.ingresos[amb] += v;
+      sumarSub(M.subs, m.sub, 'ing', v);
       M.categorias[m.categoria || '_sin'] = redondear((M.categorias[m.categoria || '_sin'] || 0) + v);
       return;
     }
@@ -621,10 +639,10 @@ function bootstrap() {
     if (dg) {
       // Préstamo con tasa: solo interés, IVA y cargos son gasto; el capital es devolución de deuda
       const costo = dg.interes + dg.iva + dg.cargos, bruto = dg.capital + costo;
-      if (costo > 0) sumarGasto(clave, amb, 'cat_intereses', bruto > 0 ? v * costo / bruto : 0);
+      if (costo > 0) sumarGasto(clave, amb, 'cat_intereses', bruto > 0 ? v * costo / bruto : 0, m.sub);
       return;
     }
-    sumarGasto(clave, amb, m.categoria || '_sin', v);
+    sumarGasto(clave, amb, m.categoria || '_sin', v, m.sub);
   });
   // Cuotas que venías pagando de antes: gasto en el mes en que vence cada resumen (cuando se paga)
   deudas.filter(d => d.tipo === 'tarjeta').forEach(d => {
@@ -697,7 +715,7 @@ function bootstrap() {
     id: m.id, fecha: m.fecha, tipo: m.tipo, monto: num(m.monto), moneda: m.moneda,
     cuenta: m.cuenta, cuenta_destino: m.cuenta_destino, monto_destino: num(m.monto_destino),
     categoria: m.categoria, ambito: m.ambito, deuda: m.deuda, nota: m.nota,
-    tarjeta: m.tarjeta || '', cuotas: num(m.cuotas) || '', desglose: desglosePagos[m.id] || null
+    tarjeta: m.tarjeta || '', cuotas: num(m.cuotas) || '', sub: m.sub || '', desglose: desglosePagos[m.id] || null
   }));
 
   return {
