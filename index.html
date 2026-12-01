@@ -194,6 +194,14 @@ details.mas{margin-top:14px} details.mas summary{font-weight:700;color:var(--tx2
 .campo input:focus,.campo select:focus,.campo textarea:focus{outline:0;border-color:var(--azul)}
 .campo.check label{display:flex;align-items:center;gap:10px;color:var(--tx);font-size:1rem;margin:0;background:var(--card);padding:12px;border-radius:13px}
 .campo.check input{width:22px;height:22px;accent-color:var(--azul)}
+.vis-prev{display:flex;align-items:center;gap:12px;margin-bottom:10px}
+.vis-prev .tile{width:52px;height:52px;border-radius:16px}
+.iconos{display:grid;grid-template-columns:repeat(auto-fill,minmax(42px,1fr));gap:6px;background:var(--card);border-radius:14px;padding:8px}
+.iconos button{height:42px;border-radius:11px;display:grid;place-items:center;color:var(--tx2)}
+.iconos button.on{background:color-mix(in srgb,var(--vc) 16%,transparent);color:var(--vc);outline:2px solid var(--vc)}
+.colores{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px;padding:2px}
+.colores button{width:32px;height:32px;border-radius:50%;background:var(--c)}
+.colores button.on{box-shadow:0 0 0 3px var(--bg),0 0 0 5px var(--c)}
 .ayuda{font-size:.78rem;color:var(--tx2);margin:6px 4px 0}
 .acciones{display:flex;gap:10px;margin-top:18px}
 .acciones button{flex:1;padding:14px;border-radius:14px;font-weight:800}
@@ -319,6 +327,10 @@ function ic(n, s = 20, w = 2) {
 const COL = { rojo: '#f0443a', rosa: '#ec3d77', violeta: '#a64fd8', indigo: '#5856d6', azul: '#0a6cff', celeste: '#1aa7e0',
               turquesa: '#14a3a8', verde: '#1fa855', naranja: '#f08a00', amarillo: '#e0a800', marron: '#a07a52', gris: '#8a8f98' };
 const PALETA = Object.values(COL);
+// Íconos que se pueden elegir en cuentas, categorías y deudas
+const ICONOS_ELEGIBLES = ['wallet', 'cash', 'bank', 'phone', 'card', 'dollar', 'shield', 'trend', 'cart', 'bag', 'utensils', 'bolt',
+  'bulb', 'flame', 'drop', 'wifi', 'home', 'car', 'fuel', 'bus', 'heart', 'game', 'sofa', 'shirt', 'receipt', 'box', 'briefcase',
+  'truck', 'gift', 'book', 'paw', 'calendar', 'user', 'flag', 'target', 'tag', 'percent', 'pie', 'clock', 'dots'];
 function colorHash(s) { let h = 0; for (const ch of String(s)) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return PALETA[h % (PALETA.length - 1)]; }
 function tile(icono, color, extra = '', s = 20) { return `<span class="tile ${extra}" style="--c:${color}">${ic(icono, s)}</span>`; }
 
@@ -400,14 +412,19 @@ function catNombre(id, conPadre = false) {
   const p = c.padre && cat(c.padre);
   return conPadre && p ? `${p.nombre} › ${c.nombre}` : c.nombre;
 }
-function catVis(id) {
+/** Ícono y color elegidos por el usuario; si no eligió, los automáticos. */
+const conElegido = (obj, auto) => [obj && obj.icono || auto[0], obj && obj.color || auto[1]];
+function catVis(id) { return conElegido(cat(id), catVisAuto(id)); }
+function cuentaVis(c) { return conElegido(c, cuentaVisAuto(c)); }
+function deudaVis(d) { return conElegido(d, deudaVisAuto(d)); }
+function catVisAuto(id) {
   if (CAT_VIS[id]) return CAT_VIS[id];
   const c = cat(id), n = (c ? c.nombre : '').toLowerCase();
   for (const [re, i] of PALABRAS) if (re.test(n)) return [i, colorHash(id)];
   if (c && c.padre && CAT_VIS[c.padre]) return CAT_VIS[c.padre];
   return ['tag', colorHash(id)];
 }
-function cuentaVis(c) {
+function cuentaVisAuto(c) {
   const n = (c.nombre || '').toLowerCase();
   if (c.colchon) return ['shield', COL.indigo];
   if (c.moneda === 'USD') return ['dollar', COL.verde];
@@ -415,7 +432,7 @@ function cuentaVis(c) {
   if (/provincia/.test(n)) return ['bank', COL.verde];
   return { efectivo: ['cash', COL.marron], banco: ['bank', COL.azul], billetera: ['phone', COL.amarillo], inversion: ['trend', COL.violeta] }[c.tipo] || ['wallet', COL.azul];
 }
-function deudaVis(d) { return { tarjeta: ['card', COL.rojo], prestamo: ['bank', COL.naranja], personal: ['user', COL.violeta] }[d.tipo] || ['flag', COL.rojo]; }
+function deudaVisAuto(d) { return { tarjeta: ['card', COL.rojo], prestamo: ['bank', COL.naranja], personal: ['user', COL.violeta] }[d.tipo] || ['flag', COL.rojo]; }
 const tc = () => Number(V.config.tipo_cambio) || 0;
 const aArs = (monto, mon) => mon === 'USD' ? monto * tc() : monto;
 function convertir(monto, de, a) { if (de === a) return monto; if (!tc()) return NaN; return de === 'USD' ? monto * tc() : monto / tc(); }
@@ -984,6 +1001,7 @@ function deudaForm(id) {
     campos: [
       { k: 'tipo', label: 'Tipo', tipo: 'select', opts: [['tarjeta', 'Tarjeta de crédito'], ['prestamo', 'Préstamo'], ['personal', 'Deuda con una persona']] },
       { k: 'acreedor', label: 'Acreedor (banco, tarjeta o persona)', tipo: 'text' },
+      { k: '_vis', tipo: 'visual', auto: d ? deudaVisAuto(d) : ['bank', COL.naranja] },
       { k: 'moneda', label: 'Moneda', tipo: 'select', opts: [['ARS', 'Pesos'], ['USD', 'Dólares']] },
       { k: 'saldo_inicial', label: 'Saldo que debés hoy', tipo: 'money',
         etiqueta: v => v.tipo === 'prestamo' && tieneTasa(v) ? 'Capital que debés hoy' : v.tipo === 'tarjeta' ? 'Total del último resumen' : d ? 'Saldo inicial' : 'Saldo que debés hoy',
@@ -1007,7 +1025,7 @@ function deudaForm(id) {
     ],
     enviar: v => {
       const data = {
-        tipo: v.tipo, acreedor: v.acreedor.trim(), moneda: v.moneda,
+        tipo: v.tipo, acreedor: v.acreedor.trim(), moneda: v.moneda, icono: v.icono, color: v.color,
         saldo_inicial: parseMonto(v.saldo_inicial), cuota: parseMonto(v.cuota) || '',
         cuotas_restantes: Number(v.cuotas_restantes) || '', pago_minimo: parseMonto(v.pago_minimo) || '',
         vencimiento: v.vencimiento.trim().toLowerCase(), cierre: v.cierre.trim().toLowerCase(),
@@ -1254,6 +1272,7 @@ function cuentaForm(id) {
     valores: c || { tipo: 'billetera', moneda: 'ARS', activa: true },
     campos: [
       { k: 'nombre', label: 'Nombre', tipo: 'text' },
+      { k: '_vis', tipo: 'visual', auto: c ? cuentaVisAuto(c) : ['wallet', COL.azul] },
       { k: 'tipo', label: 'Tipo', tipo: 'select', opts: [['efectivo', 'Efectivo'], ['banco', 'Banco'], ['billetera', 'Billetera virtual'], ['inversion', 'Inversión']] },
       { k: 'moneda', label: 'Moneda', tipo: 'select', opts: [['ARS', 'Pesos'], ['USD', 'Dólares']] },
       { k: 'saldo_inicial', label: 'Saldo al empezar a usar la app', tipo: 'money', ayuda: 'El saldo actual se calcula sumando los movimientos a este número.' },
@@ -1263,7 +1282,7 @@ function cuentaForm(id) {
     ],
     enviar: v => {
       if (!v.nombre.trim()) return 'Falta el nombre';
-      const data = { nombre: v.nombre.trim(), tipo: v.tipo, moneda: v.moneda, saldo_inicial: parseMonto(v.saldo_inicial) || 0, ambito: v.ambito, colchon: v.colchon, activa: c ? v.activa : true };
+      const data = { nombre: v.nombre.trim(), tipo: v.tipo, moneda: v.moneda, saldo_inicial: parseMonto(v.saldo_inicial) || 0, ambito: v.ambito, colchon: v.colchon, activa: c ? v.activa : true, icono: v.icono, color: v.color };
       if (c) data.id = c.id;
       encolar('cuenta.save', data);
     }
@@ -1277,6 +1296,7 @@ function catForm(id, tipo) {
     valores: c || { tipo: tipo || 'egreso', activa: true },
     campos: [
       { k: 'nombre', label: 'Nombre', tipo: 'text' },
+      { k: '_vis', tipo: 'visual', auto: c ? catVisAuto(c.id) : ['tag', COL.azul] },
       { k: 'tipo', label: 'Tipo', tipo: 'select', opts: [['egreso', 'Gasto'], ['ingreso', 'Ingreso']] },
       { k: 'padre', label: 'Dentro de', tipo: 'select', opts: [['', 'Ninguna (categoría principal)']].concat(padres.map(p => [p.id, `${p.nombre} (${p.tipo === 'egreso' ? 'gasto' : 'ingreso'})`])) },
       { k: 'ambito', label: 'Ámbito sugerido', tipo: 'select', opts: [['', 'Ninguno'], ['PERSONAL', 'Personal'], ['NEGOCIO', 'Negocio']] },
@@ -1287,7 +1307,7 @@ function catForm(id, tipo) {
       if (!v.nombre.trim()) return 'Falta el nombre';
       const p = v.padre && cat(v.padre);
       if (p && p.tipo !== v.tipo) return 'La categoría de arriba es de otro tipo';
-      const data = { nombre: v.nombre.trim(), tipo: v.tipo, padre: v.padre, ambito: v.ambito, presupuesto: parseMonto(v.presupuesto) || '', activa: c ? v.activa : true };
+      const data = { nombre: v.nombre.trim(), tipo: v.tipo, padre: v.padre, ambito: v.ambito, presupuesto: parseMonto(v.presupuesto) || '', activa: c ? v.activa : true, icono: v.icono, color: v.color };
       if (c) data.id = c.id;
       encolar('cat.save', data);
     }
@@ -1547,13 +1567,17 @@ function abrirForm({ titulo, subtitulo, campos, valores = {}, enviar, boton = 'G
       case 'date': input = `<input id="${id}" type="date" value="${esc(v)}">`; break;
       case 'password': input = `<input id="${id}" type="password" autocomplete="off" value="${esc(v)}">`; break;
       case 'html': return `<div class="campo" data-campo="${c.k}">${c.html}</div>`;
+      case 'visual': return campoVisual(c, valores);
       default: input = `<input id="${id}" autocomplete="off" placeholder="${esc(c.placeholder || '')}" value="${esc(v)}">`;
     }
     return `<div class="campo" data-campo="${c.k}"><label for="${id}">${esc(c.label)}</label>${input}${c.ayuda ? `<div class="ayuda">${esc(c.ayuda)}</div>` : ''}</div>`;
   };
   const leer = () => {
     const o = {};
-    campos.forEach(c => { const el = document.getElementById('fx-' + c.k); if (el) o[c.k] = c.tipo === 'check' ? el.checked : el.value; });
+    campos.forEach(c => {
+      if (c.tipo === 'visual') { o.icono = $('#fx-icono').value; o.color = $('#fx-color').value; return; }
+      const el = document.getElementById('fx-' + c.k); if (el) o[c.k] = c.tipo === 'check' ? el.checked : el.value;
+    });
     return o;
   };
   abrirModal(`${cabHoja(titulo, 'cerrar', subtitulo)}${campos.map(campoHtml).join('')}
@@ -1575,6 +1599,26 @@ function abrirForm({ titulo, subtitulo, campos, valores = {}, enviar, boton = 'G
     cerrarModal();
     if (!silencioso) toast('Guardado');
   };
+}
+
+/** Selector de ícono y color. Los valores vacíos significan «automático». */
+function campoVisual(c, valores) {
+  const [ai, ac] = c.auto, i = valores.icono || ai, col = valores.color || ac;
+  const viejo = server && (server.version || 0) < 7;
+  return `<div class="campo" data-campo="${c.k}"><label>Ícono y color</label>
+    <input type="hidden" id="fx-icono" value="${esc(valores.icono || '')}"><input type="hidden" id="fx-color" value="${esc(valores.color || '')}">
+    <div class="vis-prev"><span class="tile" id="vis-tile" style="--c:${col}">${ic(i, 26)}</span>
+      <button type="button" class="boton" data-act="visAuto" data-i="${ai}" data-c="${ac}">Automático</button></div>
+    <div class="iconos" id="vis-iconos" style="--vc:${col}">${ICONOS_ELEGIBLES.map(n =>
+      `<button type="button" class="${n === i ? 'on' : ''}" data-act="pickIcon" data-v="${n}" aria-label="${n}">${ic(n, 20)}</button>`).join('')}</div>
+    <div class="colores">${PALETA.map(p => `<button type="button" class="${p === col ? 'on' : ''}" style="--c:${p}" data-act="pickColor" data-v="${p}" aria-label="Color"></button>`).join('')}</div>
+    ${viejo ? '<div class="ayuda">Para que se guarde en la planilla, actualizá el Code.gs a la versión 7.</div>' : ''}</div>`;
+}
+function marcarVisual(icono, color) {
+  const tileEl = $('#vis-tile'), grid = $('#vis-iconos');
+  if (icono) { tileEl.innerHTML = ic(icono, 26); grid.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === icono)); }
+  if (color) { tileEl.style.setProperty('--c', color); grid.style.setProperty('--vc', color);
+    document.querySelectorAll('.colores button').forEach(b => b.classList.toggle('on', b.dataset.v === color)); }
 }
 
 function confirmar(texto, botonSi, alConfirmar) {
@@ -1634,6 +1678,9 @@ const acciones = {
   cuentaForm: d => cuentaForm(d.id),
   catForm: d => catForm(d.id, d.tipo),
   cerrar: () => cerrarModal(),
+  pickIcon: d => { $('#fx-icono').value = d.v; marcarVisual(d.v, null); },
+  pickColor: d => { $('#fx-color').value = d.v; marcarVisual(null, d.v); },
+  visAuto: d => { $('#fx-icono').value = ''; $('#fx-color').value = ''; marcarVisual(d.i, d.c); },
   descartar: () => confirmar(`¿Descartar ${queue.length} operación(es) sin enviar? Se pierden.`, 'Descartar', () => { queue = []; save(LS.queue, queue); render(); })
 };
 

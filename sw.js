@@ -1,6 +1,6 @@
 /* Service worker: guarda la app en el teléfono para que abra sin conexión.
    Si cambiás index.html, subí el número de versión para forzar la actualización. */
-const CACHE = 'money-manager-v8';
+const CACHE = 'money-manager-v9';
 const ARCHIVOS = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png', './manrope.woff2'];
 
 self.addEventListener('install', e => {

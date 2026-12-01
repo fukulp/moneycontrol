@@ -22,19 +22,19 @@
  */
 
 const TZ = 'America/Argentina/Buenos_Aires';
-const VERSION = 6;   // la app avisa si la planilla corre una versión más vieja de este código
+const VERSION = 7;   // la app avisa si la planilla corre una versión más vieja de este código
 
 // Estructura de cada hoja: nombre → columnas
 const HOJAS = {
   Config:         ['clave', 'valor'],
-  Cuentas:        ['id', 'nombre', 'tipo', 'moneda', 'saldo_inicial', 'ambito', 'colchon', 'activa', 'creado'],
-  Categorias:     ['id', 'nombre', 'padre', 'tipo', 'ambito', 'presupuesto', 'activa'],
+  Cuentas:        ['id', 'nombre', 'tipo', 'moneda', 'saldo_inicial', 'ambito', 'colchon', 'activa', 'creado', 'icono', 'color'],
+  Categorias:     ['id', 'nombre', 'padre', 'tipo', 'ambito', 'presupuesto', 'activa', 'icono', 'color'],
   Movimientos:    ['id', 'fecha', 'tipo', 'monto', 'moneda', 'cuenta', 'cuenta_destino', 'monto_destino',
                    'categoria', 'ambito', 'deuda', 'nota', 'creado',
                    'tarjeta', 'cuotas'],   // compra con tarjeta: id de la tarjeta (deuda) y cantidad de cuotas
   Deudas:         ['id', 'tipo', 'acreedor', 'moneda', 'saldo_inicial', 'fecha_alta', 'cuota', 'cuotas_restantes',
                    'vencimiento', 'cierre', 'tasa', 'pago_minimo', 'estado', 'notas', 'creado',
-                   'iva', 'cargos'],   // iva: % sobre intereses (préstamos) · cargos: seguro y otros fijos por mes
+                   'iva', 'cargos', 'icono', 'color'],   // iva: % sobre intereses (préstamos) · cargos: seguro y otros fijos por mes
   DeudaEventos:   ['id', 'deuda', 'fecha', 'tipo', 'monto', 'nota', 'creado'],
   // Cuotas que ya venías pagando antes de usar la app. fecha_primera = mes (aaaa-mm) del cierre en que entra la próxima cuota
   TarjetaCuotas:  ['id', 'deuda', 'descripcion', 'monto_cuota', 'cuotas_totales', 'cuota_actual', 'fecha_primera', 'categoria', 'creado'],
@@ -168,7 +168,7 @@ function completarEncabezados(sh, cols) {
 
 /** Ajustes de versiones nuevas sobre planillas ya creadas. */
 function migrar() {
-  ['Deudas', 'Movimientos', 'TarjetaCuotas'].forEach(n => completarEncabezados(hoja(n), HOJAS[n]));
+  ['Cuentas', 'Categorias', 'Deudas', 'Movimientos', 'TarjetaCuotas'].forEach(n => completarEncabezados(hoja(n), HOJAS[n]));
   if (!buscar('Categorias', 'cat_intereses')) {
     appendRow('Categorias', { id: 'cat_intereses', nombre: 'Intereses y comisiones', padre: '', tipo: 'egreso', ambito: 'PERSONAL', presupuesto: '', activa: true });
   }
@@ -306,7 +306,8 @@ function aplicarOp(op) {
         saldo_inicial: num(d.saldo_inicial),
         ambito: d.ambito || '',
         colchon: !!d.colchon,
-        activa: d.activa !== false
+        activa: d.activa !== false,
+        icono: limpiarIcono(d.icono), color: limpiarColor(d.color)
       }, { creado: creado });
       return;
 
@@ -317,7 +318,8 @@ function aplicarOp(op) {
         tipo: d.tipo === 'ingreso' ? 'ingreso' : 'egreso',
         ambito: d.ambito || '',
         presupuesto: num(d.presupuesto) || '',
-        activa: d.activa !== false
+        activa: d.activa !== false,
+        icono: limpiarIcono(d.icono), color: limpiarColor(d.color)
       }, {});
       return;
 
@@ -335,6 +337,7 @@ function aplicarOp(op) {
         pago_minimo: num(d.pago_minimo) || '',
         iva: d.iva === '' || d.iva === undefined ? '' : num(d.iva),
         cargos: num(d.cargos) || '',
+        icono: limpiarIcono(d.icono), color: limpiarColor(d.color),
         estado: d.estado === 'cancelada' ? 'cancelada' : 'activa',
         notas: String(d.notas || '')
       }, { fecha_alta: hoyStr(), creado: creado });
@@ -409,6 +412,9 @@ function armarMovimiento(d) {
   };
 }
 
+function limpiarIcono(v) { return /^[a-zA-Z]{1,20}$/.test(String(v || '')) ? String(v) : ''; }
+function limpiarColor(v) { return /^#[0-9a-fA-F]{6}$/.test(String(v || '')) ? String(v) : ''; }
+
 /** Inserta (si no hay id) o actualiza (si hay id) un registro. */
 function guardar(hoja, d, nuevoId, campos, soloAlCrear) {
   if (d.id && buscar(hoja, d.id)) {
@@ -458,7 +464,8 @@ function bootstrap() {
     id: c.id, nombre: c.nombre, tipo: c.tipo, moneda: c.moneda || 'ARS',
     saldo_inicial: num(c.saldo_inicial), ambito: c.ambito || '',
     colchon: bool(c.colchon), activa: bool(c.activa),
-    saldo: redondear(saldo[c.id] || 0)
+    saldo: redondear(saldo[c.id] || 0),
+    icono: c.icono || '', color: c.color || ''
   }));
 
   // --- Deudas ---
@@ -485,7 +492,7 @@ function bootstrap() {
       if (proxVto) finEst = sumarMesesRegla(d.vencimiento, proxVto, cuotasEst - 1, feriados);
     }
     return {
-      id: d.id, tipo: d.tipo, acreedor: d.acreedor, moneda: d.moneda || 'ARS',
+      id: d.id, tipo: d.tipo, acreedor: d.acreedor, moneda: d.moneda || 'ARS', icono: d.icono || '', color: d.color || '',
       saldo_inicial: num(d.saldo_inicial), cuota: cuota, cuotas_restantes: num(d.cuotas_restantes),
       vencimiento: d.vencimiento || '', cierre: d.cierre || '', tasa: num(d.tasa),
       pago_minimo: num(d.pago_minimo), estado: d.estado || 'activa', notas: d.notas || '',
@@ -624,7 +631,8 @@ function bootstrap() {
     cuentas: cuentasOut,
     categorias: categorias.map(c => ({
       id: c.id, nombre: c.nombre, padre: c.padre || '', tipo: c.tipo, ambito: c.ambito || '',
-      presupuesto: num(c.presupuesto), activa: bool(c.activa)
+      presupuesto: num(c.presupuesto), activa: bool(c.activa),
+      icono: c.icono || '', color: c.color || ''
     })),
     deudas: deudasOut,
     movimientos: recientes,
